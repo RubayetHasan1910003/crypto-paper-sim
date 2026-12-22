@@ -46,24 +46,25 @@ class SolanaPublicDexClient:
     def __init__(
         self,
         timeout_sec: float = 12.0,
-        gecko_delay_sec: float = 0.40,
+        gecko_delay_sec: float = 2.20,
     ) -> None:
         self._timeout = timeout_sec
         self._gecko_delay = gecko_delay_sec
         self._last_gecko_call = 0.0
 
     def _get_json(self, url: str, params: dict[str, Any] | None = None, pace: bool = False) -> Any:
-        if pace:
+        if pace and self._last_gecko_call > 0.0:
             elapsed = time.monotonic() - self._last_gecko_call
             if elapsed < self._gecko_delay:
                 time.sleep(self._gecko_delay - elapsed)
 
-        for attempt in range(2):
+        backoff_schedule = (3.0, 7.0, 14.0)
+        for attempt in range(len(backoff_schedule) + 1):
             resp = http_request("GET", url, params=params, timeout_sec=self._timeout)
             if pace:
                 self._last_gecko_call = time.monotonic()
-            if resp.status_code == 429 and attempt == 0:
-                time.sleep(2.0)
+            if resp.status_code == 429 and attempt < len(backoff_schedule):
+                time.sleep(backoff_schedule[attempt])
                 continue
             if resp.status_code >= 400:
                 raise RuntimeError(f"HTTP {resp.status_code} calling {url}: {resp.body_text[:240]}")

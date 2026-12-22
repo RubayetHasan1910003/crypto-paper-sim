@@ -36,7 +36,8 @@ SOLANA_DEX_ENGINE_CONFIG = EngineConfig(
 
 @dataclass(frozen=True, slots=True)
 class WhaleCopyParams:
-    max_pools_to_scan: int = 8
+    max_pools_to_scan: int = 10
+    max_safe_pools_to_inspect_trades: int = 5
     min_swap_usd: float = 1000.0
     min_whale_net_buy_usd: float = 1500.0
     min_cluster_total_buy_usd: float = 3500.0
@@ -356,11 +357,14 @@ def run_solana_whale_cycle(
         active_pool = pool_addr or snap.pool_address
         if active_pool and mint:
             if active_pool not in swaps_by_pool:
-                swaps_by_pool[active_pool] = api.fetch_pool_whale_swaps(
-                    active_pool,
-                    mint,
-                    min_volume_usd=cfg.whale_exit_sell_usd,
-                )
+                try:
+                    swaps_by_pool[active_pool] = api.fetch_pool_whale_swaps(
+                        active_pool,
+                        mint,
+                        min_volume_usd=cfg.whale_exit_sell_usd,
+                    )
+                except RuntimeError:
+                    swaps_by_pool[active_pool] = []
             seller_tag = did_copied_whale_sell(
                 pos,
                 swaps_by_pool[active_pool],
@@ -385,7 +389,10 @@ def run_solana_whale_cycle(
         interval_high = quote.bid_price
         interval_low = quote.bid_price
         if active_pool:
-            candles = api.fetch_pool_ohlcv_15m(active_pool, limit=6)
+            try:
+                candles = api.fetch_pool_ohlcv_15m(active_pool, limit=6)
+            except RuntimeError:
+                candles = []
             opened_ms = int(pos.opened_at.timestamp() * 1000)
             rel = [c for c in candles if c.close_time_ms >= opened_ms]
             if rel:
@@ -410,16 +417,34 @@ def run_solana_whale_cycle(
                 storage.update_position(updated_pos)
             still_open.append(updated_pos)
 
-    # Step 2: Profile whale wallets across trending Solana pools & scan for copy-buy signals
+    # Step 2: Pre-filter pools via batched DexScreener safety checks BEFORE calling
+    # rate-limited GeckoTerminal /trades endpoint on shared cloud runner IPs.
+    safe_pools: list[dict[str, object]] = []
     for pool_info in trending_pools:
+        t_mint = str(pool_info["token_mint"])
+        snap = snapshots.get(t_mint)
+        if snap is not None and passes_token_safety(snap, cfg):
+            safe_pools.append(pool_info)
+        if len(safe_pools) >= cfg.max_safe_pools_to_inspect_trades:
+            break
+
+    inspected_pools: list[dict[str, object]] = []
+    for pool_info in safe_pools:
         p_addr = str(pool_info["pool_address"])
         t_mint = str(pool_info["token_mint"])
         if p_addr not in swaps_by_pool:
-            swaps_by_pool[p_addr] = api.fetch_pool_whale_swaps(
-                p_addr,
-                t_mint,
-                min_volume_usd=cfg.min_swap_usd,
-            )
+            try:
+                swaps_by_pool[p_addr] = api.fetch_pool_whale_swaps(
+                    p_addr,
+                    t_mint,
+                    min_volume_usd=cfg.min_swap_usd,
+                )
+                inspected_pools.append(pool_info)
+            except RuntimeError:
+                # Graceful degradation if shared GitHub runner IP hits 429 on later pool
+                break
+        else:
+            inspected_pools.append(pool_info)
 
     all_seen_wallets = list(
         dict.fromkeys(
@@ -434,7 +459,7 @@ def run_solana_whale_cycle(
     signals: list[EntrySignal] = []
     open_syms = {p.symbol for p in still_open}
 
-    for pool_info in trending_pools:
+    for pool_info in inspected_pools:
         p_addr = str(pool_info["pool_address"])
         t_mint = str(pool_info["token_mint"])
         snap = snapshots.get(t_mint)
@@ -501,10 +526,10 @@ def run_solana_whale_cycle(
     notes = closed_notes + opened_notes
     note_str = "; ".join(notes) if notes else "No qualified whale cluster entries this cycle"
     summary = (
-        f"Scanned {len(trending_pools)} Solana pools ({len(dirty_wallets)} whales profiled, "
-        f"{flagged_mev} MEV/wash blocked) | Open: {len(still_open)} | "
-        f"Equity: ${final_equity:.2f} (Cash: ${portfolio.cash_usd:.2f}, "
-        f"Fees: ${portfolio.total_fees_usd:.4f}) | {note_str}"
+        f"Scanned {len(trending_pools)} Solana pools ({len(inspected_pools)} passed safety, "
+        f"{len(dirty_wallets)} whales profiled, {flagged_mev} MEV/wash blocked) | "
+        f"Open: {len(still_open)} | Equity: ${final_equity:.2f} "
+        f"(Cash: ${portfolio.cash_usd:.2f}, Fees: ${portfolio.total_fees_usd:.4f}) | {note_str}"
     )
 
     run_rec = RunRecord(
