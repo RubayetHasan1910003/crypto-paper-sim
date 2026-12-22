@@ -1,0 +1,49 @@
+name: Binance 15m Paper Simulator
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: paper-sim-binance-15m
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Execute 15m paper-trading cycle
+        env:
+          PYTHONPATH: src
+          EVENT_NAME: ${{ github.event_name }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          if [ -z "$SUPABASE_SECRET_KEY" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing SUPABASE_SECRET_KEY in GitHub Repository Secrets (Settings -> Secrets and variables -> Actions)."
+              exit 1
+            fi
+            echo "::warning::SUPABASE_SECRET_KEY not set yet; running keyless dry-run cycle."
+            python -m paper_sim --strategy binance_momentum_15m --dry-run
+          else
+            python -m paper_sim --strategy binance_momentum_15m
+          fi

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crypto-paper-sim"
+version = "0.1.0"
+description = "Zero-dependency modular crypto paper-trading simulator (Binance Spot Momentum & Solana DEX Whale Copy)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

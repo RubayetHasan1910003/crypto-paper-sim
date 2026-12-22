@@ -1,0 +1,1 @@
+# Zero third-party dependencies — built entirely on Python 3.11+ standard library.
