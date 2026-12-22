@@ -5,7 +5,14 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from paper_sim.http_utils import http_request
-from paper_sim.models import MarketType, PortfolioState, Position, PositionStatus, RunRecord
+from paper_sim.models import (
+    MarketType,
+    PortfolioState,
+    Position,
+    PositionStatus,
+    RunRecord,
+    WhaleWalletProfile,
+)
 
 
 class StorageBackend(Protocol):
@@ -26,6 +33,16 @@ class StorageBackend(Protocol):
 
     def insert_run(self, run: RunRecord) -> None: ...
 
+    def get_whale_wallets(
+        self,
+        addresses: list[str],
+    ) -> dict[str, WhaleWalletProfile]: ...
+
+    def upsert_whale_wallets(
+        self,
+        profiles: list[WhaleWalletProfile],
+    ) -> None: ...
+
 
 def _parse_iso_dt(raw: str | None) -> datetime | None:
     if not raw:
@@ -43,6 +60,7 @@ class MemoryStorage:
     def __init__(self) -> None:
         self._portfolios: dict[str, PortfolioState] = {}
         self._positions: list[Position] = []
+        self._whales: dict[str, WhaleWalletProfile] = {}
         self.runs: list[RunRecord] = []
         self._next_portfolio_id = 1
         self._next_pos_id = 1
@@ -92,6 +110,23 @@ class MemoryStorage:
     def insert_run(self, run: RunRecord) -> None:
         self.runs.append(run)
 
+    def get_whale_wallets(
+        self,
+        addresses: list[str],
+    ) -> dict[str, WhaleWalletProfile]:
+        return {
+            addr: self._whales[addr]
+            for addr in addresses
+            if addr in self._whales
+        }
+
+    def upsert_whale_wallets(
+        self,
+        profiles: list[WhaleWalletProfile],
+    ) -> None:
+        for prof in profiles:
+            self._whales[prof.wallet_address] = prof
+
 
 class SupabaseRestStorage:
     """PostgREST storage client compatible with both sb_secret_ and service_role keys."""
@@ -135,7 +170,7 @@ class SupabaseRestStorage:
         path: str,
         *,
         params: dict[str, str] | None = None,
-        json_body: dict[str, Any] | None = None,
+        json_body: Any = None,
         prefer: str | None = None,
     ) -> Any:
         headers = dict(self._base_headers)
@@ -281,6 +316,64 @@ class SupabaseRestStorage:
             },
         )
 
+    def get_whale_wallets(
+        self,
+        addresses: list[str],
+    ) -> dict[str, WhaleWalletProfile]:
+        unique_addrs = list(dict.fromkeys(a for a in addresses if a))
+        if not unique_addrs:
+            return {}
+        out: dict[str, WhaleWalletProfile] = {}
+        # Batch in chunks of 50 to keep URL query lengths small
+        for idx in range(0, len(unique_addrs), 50):
+            chunk = unique_addrs[idx : idx + 50]
+            in_expr = f"in.({','.join(chunk)})"
+            rows = self._request(
+                "GET",
+                "sim_whale_wallets",
+                params={"wallet_address": in_expr, "select": "*"},
+            )
+            for row in rows or []:
+                prof = self._row_to_whale(row)
+                out[prof.wallet_address] = prof
+        return out
+
+    def upsert_whale_wallets(
+        self,
+        profiles: list[WhaleWalletProfile],
+    ) -> None:
+        if not profiles:
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        payload = [
+            {
+                "wallet_address": p.wallet_address,
+                "observed_swaps_count": p.observed_swaps_count,
+                "completed_roundtrips": p.completed_roundtrips,
+                "winning_roundtrips": p.winning_roundtrips,
+                "estimated_pnl_usd": round(p.estimated_pnl_usd, 4),
+                "total_buy_volume_usd": round(p.total_buy_volume_usd, 4),
+                "avg_hold_seconds": int(p.avg_hold_seconds),
+                "is_flagged_mev_or_wash": p.is_flagged_mev_or_wash,
+                "trust_score": round(p.trust_score, 4),
+                "last_token_symbol": p.last_token_symbol,
+                "last_seen_at": (
+                    p.last_seen_at.isoformat() if p.last_seen_at else now_iso
+                ),
+                "updated_at": now_iso,
+            }
+            for p in profiles
+        ]
+        # Single batch upsert instead of N+1 requests
+        for idx in range(0, len(payload), 100):
+            self._request(
+                "POST",
+                "sim_whale_wallets",
+                params={"on_conflict": "wallet_address"},
+                json_body=payload[idx : idx + 100],
+                prefer="resolution=merge-duplicates",
+            )
+
     @staticmethod
     def _row_to_portfolio(row: dict[str, Any]) -> PortfolioState:
         return PortfolioState(
@@ -339,4 +432,24 @@ class SupabaseRestStorage:
             signal_meta=dict(row.get("signal_meta") or {}),
             opened_at=opened_dt,
             closed_at=closed_dt,
+        )
+
+    @staticmethod
+    def _row_to_whale(row: dict[str, Any]) -> WhaleWalletProfile:
+        return WhaleWalletProfile(
+            wallet_address=str(row["wallet_address"]),
+            observed_swaps_count=int(row.get("observed_swaps_count", 0)),
+            completed_roundtrips=int(row.get("completed_roundtrips", 0)),
+            winning_roundtrips=int(row.get("winning_roundtrips", 0)),
+            estimated_pnl_usd=float(row.get("estimated_pnl_usd", 0.0)),
+            total_buy_volume_usd=float(row.get("total_buy_volume_usd", 0.0)),
+            avg_hold_seconds=int(row.get("avg_hold_seconds", 0)),
+            is_flagged_mev_or_wash=bool(row.get("is_flagged_mev_or_wash", False)),
+            trust_score=float(row.get("trust_score", 0.0)),
+            last_token_symbol=(
+                str(row["last_token_symbol"])
+                if row.get("last_token_symbol")
+                else None
+            ),
+            last_seen_at=_parse_iso_dt(row.get("last_seen_at")),
         )

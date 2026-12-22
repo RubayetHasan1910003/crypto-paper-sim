@@ -25,7 +25,7 @@ def http_request(
     *,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    json_body: dict[str, Any] | None = None,
+    json_body: Any = None,
     timeout_sec: float = 12.0,
 ) -> HttpResponse:
     full_url = url

@@ -2,21 +2,23 @@ from __future__ import annotations
 
 import argparse
 import sys
+import traceback
 
 from paper_sim.binance_momentum import run_binance_momentum_cycle
+from paper_sim.solana_whale import run_solana_whale_cycle
 from paper_sim.storage import MemoryStorage, StorageBackend, SupabaseRestStorage
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="paper-sim",
-        description="Modular Crypto Paper-Trading Simulator",
+        description="Modular Crypto Paper-Trading Simulator (Binance Spot & Solana DEX Whales)",
     )
     parser.add_argument(
         "--strategy",
-        choices=["binance_momentum_15m"],
-        default="binance_momentum_15m",
-        help="Paper-trading strategy to execute.",
+        choices=["all", "binance_momentum_15m", "solana_whale_copy"],
+        default="all",
+        help="Paper-trading strategy to execute (defaults to 'all').",
     )
     parser.add_argument(
         "--dry-run",
@@ -34,12 +36,23 @@ def main(argv: list[str] | None = None) -> int:
     else:
         storage = SupabaseRestStorage.from_env()
 
-    if args.strategy == "binance_momentum_15m":
-        result = run_binance_momentum_cycle(storage=storage)
-        print(f"[{result.status.upper()}] {result.summary}")
-        return 0
+    runners = []
+    if args.strategy in ("all", "binance_momentum_15m"):
+        runners.append(("binance_momentum_15m", run_binance_momentum_cycle))
+    if args.strategy in ("all", "solana_whale_copy"):
+        runners.append(("solana_whale_copy", run_solana_whale_cycle))
 
-    return 1
+    failures = 0
+    for name, fn in runners:
+        try:
+            result = fn(storage=storage)
+            print(f"[{name}] [{result.status.upper()}] {result.summary}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{name}] [ERROR] {exc}", file=sys.stderr)
+            traceback.print_exc()
+
+    return 1 if failures == len(runners) else 0
 
 
 if __name__ == "__main__":

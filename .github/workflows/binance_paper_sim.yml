@@ -1,12 +1,22 @@
-name: Binance 15m Paper Simulator
+name: Crypto 15m Paper Simulator (Binance + Solana Whales)
 
 on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      strategy:
+        description: "Strategy to run"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - binance_momentum_15m
+          - solana_whale_copy
 
 concurrency:
-  group: paper-sim-binance-15m
+  group: paper-sim-all-15m
   cancel-in-progress: false
 
 permissions:
@@ -15,7 +25,7 @@ permissions:
 jobs:
   simulate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -30,10 +40,11 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
 
-      - name: Execute 15m paper-trading cycle
+      - name: Execute 15m paper-trading cycle (Binance + Solana Whales)
         env:
           PYTHONPATH: src
           EVENT_NAME: ${{ github.event_name }}
+          STRATEGY_CHOICE: ${{ inputs.strategy || 'all' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: |
@@ -43,7 +54,7 @@ jobs:
               exit 1
             fi
             echo "::warning::SUPABASE_SECRET_KEY not set yet; running keyless dry-run cycle."
-            python -m paper_sim --strategy binance_momentum_15m --dry-run
+            python -m paper_sim --strategy "$STRATEGY_CHOICE" --dry-run
           else
-            python -m paper_sim --strategy binance_momentum_15m
+            python -m paper_sim --strategy "$STRATEGY_CHOICE"
           fi
