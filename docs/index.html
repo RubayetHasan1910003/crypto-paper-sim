@@ -305,7 +305,7 @@ function renderChart() {
 }
 
 function exitText(r) {
-  if (!r) return "Still open";
+  if (!r) return "Not sold yet";
   if (r.startsWith("whale_exit")) return "A copied whale sold";
   if (r.startsWith("time_stop")) return "Held for the maximum time";
   return { trailing_stop: "Price fell back to the trailing stop", trailing_reversal: "Price fell back to the trailing stop", take_profit: "Reached the profit target", liquidity_rug_guard: "Money drained from the pool", data_unavailable_writeoff: "No price data for hours, written off" }[r] || r;
@@ -393,8 +393,11 @@ function sellNow(t, bid) {
 }
 function renderHoldings() {
   const box = $("holding"), title = el("h2", { textContent: "What the bot holds now" }), note = (text) => el("p", { className: "sub", textContent: text });
+  const sold = data.trades.filter((t) => t.closed_at).sort((a, b) => Date.parse(b.closed_at) - Date.parse(a.closed_at)).slice(0, 3);
+  const lastSales = sold.length ? [el("p", { className: "sub", style: "margin-top:12px" }, "Sold most recently, so no longer listed: ",
+    ...sold.flatMap((t, i) => [i ? "; " : "", `${coinName(t)} at ${when.format(Date.parse(t.closed_at))} `, el("b", { className: tone(t.net_pnl_usd), textContent: signed(t.net_pnl_usd) })]), ".")] : [];
   if (!holdings) return box.replaceChildren(title, note("Could not load the open trades. Retrying every minute."));
-  if (!holdings.length) return box.replaceChildren(title, note("Nothing right now. When the bot buys a coin, it appears here with its live price and unrealized PnL."));
+  if (!holdings.length) return box.replaceChildren(title, note("Nothing right now. When the bot buys a coin, it appears here with its live price and unrealized PnL."), ...lastSales);
   const list = holdings.map((t) => { const p = lastPrices[t.id]; return { t, p, now: p && sellNow(t, p.bid) }; });
   const result = (v, paid) => [el("b", { className: tone(v), textContent: signed(v) }), el("small", { textContent: pct((v / paid) * 100) })];
   const rows = list.map(({ t, p, now }) => {
@@ -415,7 +418,7 @@ function renderHoldings() {
     total.push(el("p", {}, "All open trades: ", el("b", { className: tone(v), textContent: `${signed(v)} (${pct((v / sum("paid")) * 100)})` })));
   }
   box.replaceChildren(title, note("Profit or loss if everything were sold now, after all costs. Prices update every minute while this page is open; the bot itself checks every 3 minutes."),
-    ...total, el("div", { className: "scroll" }, el("table", { className: "stack" }, el("thead", {}, el("tr", {}, ...heads)), el("tbody", {}, ...rows))));
+    ...total, el("div", { className: "scroll" }, el("table", { className: "stack" }, el("thead", {}, el("tr", {}, ...heads)), el("tbody", {}, ...rows))), ...lastSales);
 }
 function renderTrades() {
   const list = data.trades.slice(0, 8);
@@ -424,11 +427,11 @@ function renderTrades() {
     const coin = coinName(t), open = t.status === "open", s = open ? null : split(t);
     return el("tr", {},
       cell("", "", el("b", { textContent: coin }), el("small", { textContent: NAMES[t.key][0] })),
-      cell("", "n", el("b", { className: open ? "" : tone(t.net_pnl_usd), textContent: open ? "Open" : signed(t.net_pnl_usd) }), el("small", { textContent: open ? `${usd(t.notional_entry_usd)} in` : pct(t.net_pnl_pct) })),
+      cell("", "n", el("b", { className: open ? "" : tone(t.net_pnl_usd), textContent: open ? "Holding" : signed(t.net_pnl_usd) }), el("small", { textContent: open ? `${usd(t.notional_entry_usd)} in` : pct(t.net_pnl_pct) })),
       cell("Price move", "n", open ? "–" : signed(s.move)), cell("Costs", "n", open ? "–" : usd(s.costs)),
       cell("Bought", "", when.format(Date.parse(t.opened_at)), el("small", { textContent: `at ${price(t.entry_price)}, held ${held(t)}` })),
-      cell(open ? "Trailing stop" : "Sold", "", open ? price(t.trailing_stop_price) : when.format(Date.parse(t.closed_at)), el("small", { textContent: open ? "sells if price falls to this" : `at ${price(t.exit_price)}` })),
-      cell("", "wide", exitText(t.exit_reason)));
+      cell("Sold", "", open ? "Not sold yet" : when.format(Date.parse(t.closed_at)), el("small", { textContent: open ? `will sell if the price falls to ${price(t.trailing_stop_price)}` : `at ${price(t.exit_price)}` })),
+      cell("", "wide", open ? "–" : exitText(t.exit_reason)));
   });
   $("trades").replaceChildren(el("thead", {}, el("tr", {}, ...["Coin", "Result", "Price move", "Costs", "Bought", "Sold", "Why it ended"].map((h, i) => el("th", { className: i > 0 && i < 4 ? "n" : "", textContent: h })))), el("tbody", {}, ...rows));
 }
@@ -449,7 +452,8 @@ const strategy = (k) => { const [base, era] = k.split("__"); return `${(NAMES[ba
 const whaleKind = (w) => w.is_flagged_mev_or_wash ? tag("warn-dot", "Bot, ignored")
   : w.trust_score < 0 ? tag("bad-dot", "Losing, never copied")
   : w.trust_score >= 12 && w.completed_roundtrips >= 3 && w.estimated_pnl_usd > 0 && w.winning_roundtrips * 2 >= w.completed_roundtrips ? tag("ok-dot", "Proven")
-  : tag("ink2", "Not enough history");
+  : w.completed_roundtrips >= 3 ? tag("ink2", "Mixed record")
+  : tag("ink2", `Too few trades (${w.completed_roundtrips} of 3)`);
 const asTrade = (t) => ({ ...t, key: t.strategy_key.split("__")[0], spread_bps: t.signal_meta.spread_bps, liquidity_usd: t.signal_meta.liquidity_usd, has_impact: "price_pool_address" in t.signal_meta });
 const ON_CHAIN = [["solana", "Solana"], ["bnb", "BNB Chain"], ["base", "Base"], ["eth", "Ethereum"]];
 const lines = (n, show) => (n.marks?.length ? el("div", {}, ...n.marks.map((m) => el("div", {}, show(m)))) : "–");
@@ -467,11 +471,11 @@ const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"]
 const VIEWS = {
   trades: {
     title: "Trades", help: "Every practice trade. Press “Details” to see why it was bought, which whales were copied and where it would sell.",
-    search: "Search coin", archive: true, filters: [...STRATS, ["open", "Open"], ["won", "Won"], ["lost", "Lost"]],
+    search: "Search coin", archive: true, filters: [...STRATS, ["open", "Holding"], ["won", "Won"], ["lost", "Lost"]],
     cols: [
       ["Coin", (t) => el("b", { textContent: coinName(t) }), "symbol"], ["Strategy", (t) => strategy(t.strategy_key)],
-      ["Result", (t) => (t.status === "open" ? "Open" : gain(t.net_pnl_usd)), "net_pnl_usd", "n"], ["Result %", (t) => (t.net_pnl_pct == null ? "–" : pct(Number(t.net_pnl_pct))), "net_pnl_pct", "n"],
-      ["Bought", (t) => date(t.opened_at), "opened_at"], ["Sold", (t) => date(t.closed_at), "closed_at"], ["Held", (t) => held(t)], ["Why it ended", (t) => exitText(t.exit_reason)],
+      ["Result", (t) => (t.status === "open" ? "Holding" : gain(t.net_pnl_usd)), "net_pnl_usd", "n"], ["Result %", (t) => (t.net_pnl_pct == null ? "–" : pct(Number(t.net_pnl_pct))), "net_pnl_pct", "n"],
+      ["Bought", (t) => date(t.opened_at), "opened_at"], ["Sold", (t) => (t.closed_at ? date(t.closed_at) : "Not sold yet"), "closed_at"], ["Held", (t) => held(t)], ["Why it ended", (t) => exitText(t.exit_reason)],
     ],
     more: (t) => {
       const m = t.signal_meta, chain = CHAIN_OF[t.strategy_key.split("__")[0]], s = t.status === "open" ? null : split(asTrade(t));
@@ -485,7 +489,7 @@ const VIEWS = {
     },
   },
   whales: {
-    title: "Whales", help: "Large wallets the bot has watched on each blockchain, and how good they look. Only wallets with a trust score of 0 or more can be copied.",
+    title: "Whales", help: "Large wallets the bot has watched on each blockchain, and how good they look. Proven means at least 3 finished trades, at least half of them won, a profit overall and a trust score of 12 or more. Wallets below 0 are never copied.",
     search: "Search wallet or token", archive: true, filters: [["all", "All"], ["proven", "Proven"], ["losing", "Losing"], ["bots", "Bots"], ...ON_CHAIN],
     cols: [
       ["Wallet", (w) => wallet(w.wallet_address, w.chain)], ["Chain", chainName], ["Type", whaleKind], ["Trust score", (w) => Number(w.trust_score).toFixed(1), "trust_score", "n"],
