@@ -67,6 +67,7 @@ jobs:
             -f supabase/migrations/010_epoch_gate.sql \
             -f supabase/migrations/011_six_books.sql \
             -f supabase/migrations/011_six_books.sql \
+            -f supabase/migrations/012_scan_turns.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/epoch_start_test.sql \
             -f tests/sql/atomic_cycles_test.sql

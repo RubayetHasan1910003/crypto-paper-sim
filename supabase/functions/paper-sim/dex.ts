@@ -351,7 +351,16 @@ async function fetchTokenTax(chain: Chain, mint: string): Promise<number | null>
   return worst <= MAX_TOKEN_TAX ? worst : null;
 }
 
-async function decide(chain: Chain, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
+const SCAN_ORDER = [SOLANA, BNB_CHAIN, BASE, ETHEREUM];
+const SCAN_TURN_MS = 3 * 60_000;
+/**
+ * Every chain checks its open trades on every run, but only one looks for new ones, because
+ * GeckoTerminal cannot serve four scans at once. Each chain's turn comes round every 12 minutes.
+ */
+export const isScanTurn = (chain: Chain, nowMs: number): boolean =>
+  SCAN_ORDER[Math.floor(nowMs / SCAN_TURN_MS) % SCAN_ORDER.length].id === chain.id;
+
+async function decide(chain: Chain, scan: boolean, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
   const nowMs = Date.now();
   const geckoDeadline = nowMs + GECKO_BUDGET_MS;
   const notes: string[] = [];
@@ -366,7 +375,9 @@ async function decide(chain: Chain, db: SupabaseDb, { portfolio }: Lease): Promi
 
   // Losing the discovery feed must not stop the exit checks below.
   const openPositions = await db.listOpenPositions(chain.strategyKey);
-  const trending = await attempt("trending feed", [] as TrendingPool[], () => fetchTrendingPools(chain, geckoDeadline));
+  const trending = scan
+    ? await attempt("trending feed", [] as TrendingPool[], () => fetchTrendingPools(chain, geckoDeadline))
+    : [];
   const lotsToMark = await db.getLotsToMark(chain.id, 200);
   const markMints = [...new Set(lotsToMark.map((l) => l.token_mint))].slice(0, 25);
   const mintOf = (p: Position) => String(p.signal_meta.token_mint ?? "");
@@ -521,13 +532,17 @@ async function decide(chain: Chain, db: SupabaseDb, { portfolio }: Lease): Promi
       opened_count: opened.length,
       closed_count: openPositions.filter((p) => p.status === "closed").length,
       equity_usd: equity,
-      summary: `Scanned ${trending.length} ${chain.label} pools (${inspected.length} inspected, ${whales.length} whales updated, ${flagged} MEV/wash flagged) | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || "No qualified whale cluster entries this cycle"}`,
+      summary: `${
+        scan
+          ? `Scanned ${trending.length} ${chain.label} pools (${inspected.length} inspected, ${whales.length} whales updated, ${flagged} MEV/wash flagged)`
+          : `Checked open trades only (${chain.label})`
+      } | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || (scan ? "No qualified whale cluster entries this cycle" : "No exits this cycle")}`,
     },
   };
 }
 
-const run = (chain: Chain) => (db: SupabaseDb): Promise<string> =>
-  runCycle(db, chain.strategyKey, (lease) => decide(chain, db, lease));
+const run = (chain: Chain) => (db: SupabaseDb, scan = isScanTurn(chain, Date.now())): Promise<string> =>
+  runCycle(db, chain.strategyKey, (lease) => decide(chain, scan, db, lease));
 
 export const runSolanaWhaleCopy = run(SOLANA);
 export const runBnbWhaleCopy = run(BNB_CHAIN);

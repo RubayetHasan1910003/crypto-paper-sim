@@ -407,7 +407,7 @@ function renderHoldings() {
     const sum = (k) => list.reduce((a, x) => a + x.now[k], 0), v = sum("pnl");
     total.push(el("p", {}, "All open trades: ", el("b", { className: tone(v), textContent: `${signed(v)} (${pct((v / sum("paid")) * 100)})` })));
   }
-  box.replaceChildren(title, note("Profit or loss if everything were sold now, after all costs. Prices update every minute while this page is open; the bot itself checks every 3 minutes (BNB Chain, Base and Ethereum every 6)."),
+  box.replaceChildren(title, note("Profit or loss if everything were sold now, after all costs. Prices update every minute while this page is open; the bot itself checks every 3 minutes."),
     ...total, el("div", { className: "scroll" }, el("table", { className: "stack" }, el("thead", {}, el("tr", {}, ...heads)), el("tbody", {}, ...rows))));
 }
 function renderTrades() {
@@ -489,7 +489,7 @@ const VIEWS = {
     ],
   },
   runs: {
-    title: "Bot log", help: "What the bot did each time it woke up, every 3 minutes (BNB Chain, Base and Ethereum every 6). “Problems” shows failed runs and warnings.",
+    title: "Bot log", help: "What the bot did each time it woke up, every 3 minutes. The four whale strategies take turns looking for new coins and only check open trades in between. “Problems” shows failed runs and warnings.",
     search: "Search the notes", archive: true, filters: [...STRATS, ["traded", "Bought or sold"], ["problems", "Problems"]],
     cols: [
       ["Time", (x) => date(x.ran_at), "ran_at"], ["Strategy", (x) => strategy(x.strategy_key)],

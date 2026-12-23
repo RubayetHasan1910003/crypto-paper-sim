@@ -12,13 +12,13 @@ Does any of these books make money after costs, and more than simply holding BTC
 |---|---|---|
 | `binance_momentum_15m` | 12 core coins plus the most traded others from a fixed list, 40 in total | 15m breakout |
 | `bstocks_momentum_15m` | 24 large companies as Binance bStocks, no funds | the same breakout, 15 bps slippage |
-| `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, a scam check and a 6-minute interval on the last three |
+| `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart |
 
 Spot only. No futures and no leverage.
 
 ## Rules
 
-- Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen at commit `e5378b8`. The dashboard may change. A bug that changes trades ends the epoch of the affected books and starts a new one. Parameters are not tuned on epoch 2 data.
+- Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen at commit `BOTSHA`. The dashboard may change. A bug that changes trades ends the epoch of the affected books and starts a new one. Parameters are not tuned on epoch 2 data.
 - Each book is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence".
 - Looking at the scoreboard earlier is fine. Stopping early because it looks good is not.
 - If the database nears 400 MB, export and then remove only wallets unseen for 30 days with fewer than 3 completed round trips, plus lots untouched for 30 days. No other data is removed during the epoch.

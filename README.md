@@ -18,14 +18,7 @@ Six separate $500 books, so each result can be read on its own. Each risks at mo
 
 ## How a run works
 
-`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs are staggered because GeckoTerminal, the source of all whale trades, limits calls per minute:
-
-| Minute | Books |
-|---|---|
-| 0, 3, 6, ... | Binance coins and stocks (one job), Solana (another) |
-| 1, 7, 13, ... | BNB Chain |
-| 2, 8, 14, ... | Base |
-| 4, 10, 16, ... | Ethereum |
+`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs run every 3 minutes, spread over different minutes. GeckoTerminal, the source of all whale trades, limits calls per minute, so the four whale books check their open trades on every run but take turns looking for new ones (`isScanTurn`): each chain scans every 12 minutes.
 
 Each strategy then:
 
@@ -58,22 +51,22 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 011 (005 was withdrawn), and the bot function from commit `e5378b8`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 011 again is harmless, but do not rerun 004 to 010 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 012 (005 was withdrawn), and the bot function from commit `BOTSHA`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 012 again is harmless, but do not rerun 004 to 011 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
 select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'bstocks_momentum_15m'])$$);
 select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
-select cron.schedule('paper-sim-bnb', '1-59/6 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
-select cron.schedule('paper-sim-base', '2-59/6 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
-select cron.schedule('paper-sim-eth', '4-59/6 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
+select cron.schedule('paper-sim-bnb', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
+select cron.schedule('paper-sim-base', '2-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
+select cron.schedule('paper-sim-eth', '2-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
 ```
 
-**Measured period.** This temporary job checks every minute and starts each book on its own, once that book has no open trade, its last 20 runs of the current bot version had no error, and (whale books) the whale watch has worked in 20 runs that held a trade. It archives the old book under `<strategy>__epoch1` and its whale data in the `private` schema, opens a fresh $500 portfolio, and removes itself after the last book:
+**Measured period.** This temporary job checks every minute and starts each book on its own, once that book has no open trade, its last 20 runs of the current bot version had no error, and (whale books) the whale watch has worked in 20 runs that held a trade and at most 2 of the last 10 scans were incomplete. It archives the old book under `<strategy>__epoch1` and its whale data in the `private` schema, opens a fresh $500 portfolio, and removes itself after the last book:
 
 ```sql
-select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_ready_books(''<time this bot version was deployed>'')');
+select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_ready_books(''<time the bot went live>'', ''<time the whale books last changed>'')');
 ```
 
 **Nothing is deleted.** The free plan allows 500 MB. `sim_runs` adds roughly 250 MB a year and the whale tables grow too, possibly by a few MB a day, so check the size monthly: `select pg_size_pretty(pg_database_size(current_database()));`. `PREREGISTRATION.md` says what to do near 400 MB.
@@ -92,7 +85,7 @@ To roll back the bot, first unschedule the BNB, Base and Ethereum jobs and move 
 
 ## Known limits
 
-- Whale-copy exits see one price every 3 minutes on Solana and every 6 on the other chains, so a spike or dip in between is missed.
+- Whale-copy exits see one price every 3 minutes, so a spike or dip in between is missed.
 - Assumed network fees are fixed. A gas spike on Ethereum would cost more than is charged here.
 - Concentrated pools (v3, v4) are priced like classic ones, which is only an approximation of their price impact.
 - bStocks trade around the clock but thinly at weekends. A stock split would look like a price crash. Whether they may be bought depends on the country.

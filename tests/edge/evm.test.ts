@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { ETHEREUM, evmPoolFee, isNotACoin } from "../../supabase/functions/paper-sim/chains.ts";
-import { runEthWhaleCopy } from "../../supabase/functions/paper-sim/dex.ts";
+import { BASE, BNB_CHAIN, ETHEREUM, evmPoolFee, isNotACoin, SOLANA } from "../../supabase/functions/paper-sim/chains.ts";
+import { isScanTurn, runEthWhaleCopy } from "../../supabase/functions/paper-sim/dex.ts";
 import { clock, FakeDb, mockApi, T0 } from "./helpers.ts";
 
 const MIN = 60_000;
@@ -59,7 +59,7 @@ beforeEach(() => {
 });
 
 test("a cluster is copied and the exit follows the whale, whatever case addresses arrive in", async () => {
-  await runEthWhaleCopy(db.asDb());
+  await runEthWhaleCopy(db.asDb(), true);
   assert.equal(db.positions.length, 1);
   const p = db.positions[0];
   assert.equal(p.market, "eth_dex");
@@ -71,7 +71,7 @@ test("a cluster is copied and the exit follows the whale, whatever case addresse
 
   clock.now += 6 * MIN;
   trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now - MIN, usd: 1000 }];
-  await runEthWhaleCopy(db.asDb());
+  await runEthWhaleCopy(db.asDb(), true);
   assert.match(db.positions[0].exit_reason!, /^whale_exit/);
   assert.ok(Math.abs(db.positions[0].exit_fee_usd / (db.positions[0].quantity * db.positions[0].exit_price!) - 0.007) < 1e-6);
   assert.ok(db.cashGap() < 1e-4);
@@ -84,7 +84,7 @@ test("traps and tokens nobody can vouch for are refused", async () => {
   ]) {
     token = bad;
     db = new FakeDb(ETHEREUM.strategyKey);
-    await runEthWhaleCopy(db.asDb());
+    await runEthWhaleCopy(db.asDb(), true);
     assert.equal(db.positions.length, 0, JSON.stringify(bad));
     assert.match(db.commits[0].run.summary, /SKIP PEPE/);
   }
@@ -92,12 +92,12 @@ test("traps and tokens nobody can vouch for are refused", async () => {
 
 test("the scam check is only asked about tokens with a signal, and a small tax is charged", async () => {
   trades = [];
-  await runEthWhaleCopy(db.asDb());
+  await runEthWhaleCopy(db.asDb(), true);
   assert.ok(!calls.some((c) => c.includes("goplus")));
 
   token = { is_honeypot: "0", buy_tax: "0.005", sell_tax: "0" };
   trades = [{ wallet: "0xAA", side: "buy", t: T0 - 5 * MIN, usd: 2500 }, { wallet: "0xBB", side: "buy", t: T0 - 4 * MIN, usd: 2500 }];
-  await runEthWhaleCopy(db.asDb());
+  await runEthWhaleCopy(db.asDb(), true);
   assert.ok(Math.abs(Number(db.positions[0].signal_meta.fee_rate) - 0.012) < 1e-9);
 });
 
@@ -105,7 +105,7 @@ test("stablecoins, gold, wrapped majors and tokenized stocks are not coins", asy
   for (const s of ["crvUSD", "cirBTC", "XAUt", "PAXG", "NVDAc", "ANTc", "wstETH", "TSLAx"]) assert.ok(isNotACoin(s), s);
   for (const s of ["PEPE", "SPX", "AERO", "noice", "MIGGLES", "vanry", "VVV", "SKYAI"]) assert.ok(!isNotACoin(s), s);
   symbol = "ANTc";
-  await runEthWhaleCopy(db.asDb());
+  await runEthWhaleCopy(db.asDb(), true);
   assert.equal(db.positions.length, 0);
 });
 
@@ -115,4 +115,37 @@ test("pool fees: read from the name, else 0.30% for v2 and a dear 1% for the unk
   assert.equal(evmPoolFee("PEPE / WETH", "uniswap_v2"), 0.003);
   assert.equal(evmPoolFee("MIGGLES / WETH", "uniswap-v2-base"), 0.003);
   assert.equal(evmPoolFee("QUADRA / ETH", "uniswap-v4-base"), 0.01);
+});
+
+test("one chain scans at a time, each every 12 minutes, whatever second its job starts", () => {
+  const chains = [SOLANA, BNB_CHAIN, BASE, ETHEREUM];
+  const turns = new Map(chains.map((c) => [c.id, 0]));
+  const start = Math.ceil(T0 / (12 * MIN)) * 12 * MIN;
+  for (let run = 0; run < 20; run++) {
+    // The jobs start in different minutes of the same three-minute window.
+    const due = chains.filter((c, i) => isScanTurn(c, start + run * 3 * MIN + [0, 1, 2, 2][i] * MIN + 7000));
+    assert.equal(due.length, 1);
+    turns.set(due[0].id, turns.get(due[0].id)! + 1);
+  }
+  assert.deepEqual([...turns.values()], [5, 5, 5, 5]);
+});
+
+test("between turns an open trade is still watched, with one GeckoTerminal call and no new buys", async () => {
+  await runEthWhaleCopy(db.asDb(), true);
+  calls = [];
+  clock.now += 3 * MIN;
+  await runEthWhaleCopy(db.asDb(), false);
+  assert.equal(calls.filter((c) => c.includes("geckoterminal")).length, 1);
+  assert.match(db.commits[1].run.summary, /^Checked open trades only \(Ethereum\)/);
+
+  trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now + MIN, usd: 1000 }];
+  clock.now += 3 * MIN;
+  await runEthWhaleCopy(db.asDb(), false);
+  assert.match(db.positions[0].exit_reason!, /^whale_exit/);
+
+  db = new FakeDb(ETHEREUM.strategyKey);
+  calls = [];
+  await runEthWhaleCopy(db.asDb(), false);
+  assert.equal(db.positions.length, 0);
+  assert.ok(!calls.some((c) => c.includes("geckoterminal")));
 });
