@@ -10,7 +10,7 @@ Does either strategy make money after costs, and more than simply holding BTC?
 
 ## Rules
 
-- Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen at commit `55d0ba0`. The dashboard may change. A bug that changes trades ends the epoch and starts a new one. Parameters are not tuned on epoch 2 data.
+- Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen at commit `9188ca9`. The dashboard may change. A bug that changes trades ends the epoch and starts a new one. Parameters are not tuned on epoch 2 data.
 - Each strategy is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence".
 - Looking at the scoreboard earlier is fine. Stopping early because it looks good is not.
 - If the database nears 400 MB, export and then remove only wallets unseen for 30 days with fewer than 3 completed round trips, plus lots untouched for 30 days. No other data is removed during the epoch.

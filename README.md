@@ -42,12 +42,12 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 009 (005 was withdrawn), and the bot function from commit `55d0ba0`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running them again is harmless. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 010 (005 was withdrawn), and the bot function from commit `9188ca9`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running them again is harmless. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
 
-**Measured period.** This temporary job checks every minute and starts the period once no trade is open, the last 20 runs of both strategies had no error, and the whale watch has worked in 20 runs that held a Solana trade. It archives the old books under `<strategy>__epoch1` and whale data in the `private` schema, opens fresh $500 portfolios, then removes itself:
+**Measured period.** This temporary job checks every minute and starts the period once no trade is open, the last 20 runs of the current bot version had no error in both strategies, and the whale watch has worked in 20 runs that held a Solana trade. It archives the old books under `<strategy>__epoch1` and whale data in the `private` schema, opens fresh $500 portfolios, then removes itself:
 
 ```sql
-select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_epoch_when_ready()');
+select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_epoch_when_ready(''<time this bot version was deployed>'')');
 ```
 
 **Nothing is deleted.** The free plan allows 500 MB. `sim_runs` adds roughly 250 MB a year and the whale tables grow too, possibly by a few MB a day, so check the size monthly: `select pg_size_pretty(pg_database_size(current_database()));`. `PREREGISTRATION.md` says what to do near 400 MB.
@@ -62,7 +62,7 @@ select strategy_key, count(*) as runs,
 from public.sim_runs where ran_at > now() - interval '1 hour' group by 1;
 ```
 
-To roll back the bot, redeploy the function from commit `32e6e7e`; the later migrations are compatible with it.
+To roll back the bot, redeploy the function from commit `55d0ba0`; the later migrations are compatible with it.
 
 ## Known limits
 
