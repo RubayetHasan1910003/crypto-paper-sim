@@ -65,7 +65,7 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 015 (005 was withdrawn), and the bot function from commit `BOTSHA`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 015 again is harmless, but do not rerun 004 to 014 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 015 (005 was withdrawn), and the bot function from commit `f561bfe`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 015 again is harmless, but do not rerun 004 to 014 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
