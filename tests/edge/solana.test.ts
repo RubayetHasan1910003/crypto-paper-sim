@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { dexFeeRate, makeDexQuote, runSolanaWhaleCopy, SOLANA_KEY } from "../../supabase/functions/paper-sim/solana.ts";
+import type { SolanaSwap, WhaleLot, WhaleProfile } from "../../supabase/functions/paper-sim/types.ts";
+import { profileSwaps } from "../../supabase/functions/paper-sim/whales.ts";
 import { clock, FakeDb, MINT, mockApi, T0, WSOL } from "./helpers.ts";
 
 const MIN = 60_000;
 let db: FakeDb;
 let pair: Record<string, unknown> | null;
 let poolState: Record<string, unknown> | number;
-let trades: (pool: string) => unknown[];
+let trades: (pool: string) => ReturnType<typeof trade>[];
+let dexDown: boolean;
 
 const trade = (wallet: string, side: "buy" | "sell", t: number, usd: number, px = 0.002) => ({
   attributes: {
@@ -35,6 +38,7 @@ beforeEach(() => {
   clock.now = T0;
   pair = makePair();
   poolState = 503;
+  dexDown = false;
   trades = () => [];
   mockApi((u) => {
     const rel = {
@@ -44,8 +48,11 @@ beforeEach(() => {
     if (u.pathname.includes("trending")) {
       return { data: [{ attributes: { address: "POOL_TREND", reserve_in_usd: 60000, name: "X" }, relationships: rel }] };
     }
-    if (u.host.includes("dexscreener")) return { pairs: pair ? [pair] : null };
-    if (u.pathname.endsWith("/trades")) return { data: trades(u.pathname) };
+    if (u.host.includes("dexscreener")) return dexDown ? 503 : { pairs: pair ? [pair] : null };
+    if (u.pathname.endsWith("/trades")) {
+      const min = Number(u.searchParams.get("trade_volume_in_usd_greater_than"));
+      return { data: trades(u.pathname).filter((t) => t.attributes.volume_in_usd > min) };
+    }
     return typeof poolState === "number" ? poolState : { data: { attributes: poolState, relationships: rel } };
   });
 });
@@ -128,6 +135,97 @@ test("a whale stuck in a collapsed bag gets a loss, once", async () => {
   assert.equal(w.completed_roundtrips, 1);
   assert.equal(w.winning_roundtrips, 0);
   assert.ok(w.trust_score < 0);
+});
+
+test("a drained side pool during a DexScreener outage is not a rug", async () => {
+  holdX();
+  dexDown = true;
+  poolState = { base_token_price_usd: "0.0023", quote_token_price_usd: "100", reserve_in_usd: "8000" };
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.positions[0].status, "open");
+  assert.ok(db.positions[0].data_missing_since);
+});
+
+test("a token that disappears becomes a loss for its holder, but an outage does not", async () => {
+  trades = () => [trade("L", "buy", T0 - 10 * MIN, 20000)];
+  await runSolanaWhaleCopy(db.asDb());
+  trades = () => [];
+  pair = null;
+  dexDown = true;
+  clock.now += 60 * 3600_000;
+  await runSolanaWhaleCopy(db.asDb());
+  dexDown = false;
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.whales.get("L")!.completed_roundtrips, 0);
+  clock.now += 49 * 3600_000;
+  await runSolanaWhaleCopy(db.asDb());
+  const w = db.whales.get("L")!;
+  assert.deepEqual([w.completed_roundtrips, w.winning_roundtrips, w.estimated_pnl_usd], [1, 0, -20000]);
+});
+
+test("sells between $500 and $1,000 are seen, so a winner is not booked as a loser", async () => {
+  trades = () => [
+    trade("Q", "buy", T0 - 40 * MIN, 1800),
+    ...[29, 28, 27].map((m) => trade("Q", "sell", T0 - m * MIN, 650, 0.0021)),
+  ];
+  await runSolanaWhaleCopy(db.asDb());
+  pair = makePair(0.0008);
+  clock.now += 3 * MIN;
+  await runSolanaWhaleCopy(db.asDb());
+  const w = db.whales.get("Q")!;
+  assert.deepEqual([w.completed_roundtrips, w.winning_roundtrips], [1, 1]);
+});
+
+const swap = (side: "buy" | "sell", t: number, amount: number): SolanaSwap => ({
+  txHash: `${side}${t}`, blockNumber: t, timestampMs: t, walletAddress: "K", side, tokenMint: MINT,
+  tokenAmount: amount, tokenPriceUsd: 700, volumeUsd: amount * 700, poolAddress: "P",
+});
+
+test("a large core holding is not dust just because the whale trades around it", () => {
+  const profiles = new Map<string, WhaleProfile>();
+  const lots = new Map<string, WhaleLot>();
+  const swaps = [swap("buy", T0, 15)];
+  for (let i = 0; i < 14; i++) swaps.push(swap("buy", T0 + (2 * i + 1) * MIN, 10), swap("sell", T0 + (2 * i + 2) * MIN, 10));
+  profileSwaps(swaps, profiles, lots, "X");
+  assert.ok(Math.abs([...lots.values()][0].open_tokens - 15) < 1e-9);
+  assert.equal(profiles.get("K")!.completed_roundtrips, 0);
+});
+
+test("a 15-second flip is flagged even when the two halves arrive in different runs", () => {
+  const profiles = new Map<string, WhaleProfile>();
+  const lots = new Map<string, WhaleLot>();
+  profileSwaps([swap("buy", T0, 10)], profiles, lots, "X");
+  profileSwaps([swap("sell", T0 + 15_000, 10)], profiles, lots, "X");
+  assert.equal(profiles.get("K")!.is_flagged_mev_or_wash, true);
+  assert.equal(profiles.get("K")!.winning_roundtrips, 0);
+});
+
+const whale = (wallet: string, over: Partial<WhaleProfile>): void => {
+  db.whales.set(wallet, {
+    wallet_address: wallet, observed_swaps_count: 9, completed_roundtrips: 6, winning_roundtrips: 3,
+    estimated_pnl_usd: 0, total_buy_volume_usd: 70_000, avg_hold_seconds: 900, is_flagged_mev_or_wash: false,
+    trust_score: 0, last_token_symbol: "X", last_seen_at: null, ...over,
+  });
+};
+
+test("known losers are never copied, and volume alone does not make a whale proven", async () => {
+  whale("A", { winning_roundtrips: 0, estimated_pnl_usd: -500, trust_score: -44 });
+  whale("B", { winning_roundtrips: 0, estimated_pnl_usd: -500, trust_score: -44 });
+  trades = () => [trade("A", "buy", T0 - 5 * MIN, 1800), trade("B", "buy", T0 - 4 * MIN, 1800)];
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.positions.length, 0);
+
+  whale("C", { estimated_pnl_usd: -63.84, trust_score: 17.6 });
+  trades = () => [trade("C", "buy", T0 - 3 * MIN, 2500)];
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.positions.length, 0);
+});
+
+test("a pool of unknown age is refused", async () => {
+  pair = { ...makePair(), pairCreatedAt: undefined };
+  trades = () => [trade("A", "buy", T0 - 5 * MIN, 2500), trade("B", "buy", T0 - 4 * MIN, 2500)];
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.positions.length, 0);
 });
 
 test("losing the discovery feed does not stop exits", async () => {

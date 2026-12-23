@@ -12,6 +12,7 @@ const k = (t: number, step: number, o: number, h: number, l: number, c: number, 
 let db: FakeDb;
 let bids: Record<string, number>;
 let minutes: Kline[];
+let candlesDown: boolean;
 let bars: (sym: string, limit: number) => Kline[] | number;
 
 const flatBars = (_: string, limit: number): Kline[] => {
@@ -37,6 +38,7 @@ beforeEach(() => {
   clock.now = T0;
   bids = { BTCUSDT: 100 };
   minutes = [];
+  candlesDown = false;
   bars = flatBars;
   mockApi((u) => {
     if (u.pathname.endsWith("24hr")) return [];
@@ -44,6 +46,7 @@ beforeEach(() => {
       return Object.entries(bids).map(([symbol, b]) => ({ symbol, bidPrice: b, askPrice: b * 1.0002 }));
     }
     if (u.searchParams.get("interval") === "1m") {
+      if (candlesDown) return 503;
       return minutes.filter((m) => m[0] >= Number(u.searchParams.get("startTime")));
     }
     return bars(u.searchParams.get("symbol")!, Number(u.searchParams.get("limit")));
@@ -106,6 +109,24 @@ test("one failing coin does not block exits or lose money", async () => {
   assert.equal(db.positions[0].status, "closed");
   assert.ok(db.cashGap() < 1e-4);
   assert.match(db.commits[0].run.summary, /WARN 1 coins not scanned/);
+});
+
+test("without candles the live price still enforces the stop and the time limit", async () => {
+  candlesDown = true;
+  db.hold({});
+  bids.DOGEUSDT = 85;
+  await runBinanceMomentum(db.asDb());
+  assert.equal(db.positions[0].exit_reason, "trailing_stop");
+
+  db.hold({ symbol: "SOLUSDT" });
+  bids.SOLUSDT = 101;
+  await runBinanceMomentum(db.asDb());
+  assert.equal(db.positions[1].status, "open");
+  assert.equal(db.positions[1].last_checked_at, new Date(T0).toISOString());
+  clock.now += 37 * 3600_000;
+  await runBinanceMomentum(db.asDb());
+  assert.equal(db.positions[1].exit_reason, "time_stop_36h");
+  assert.ok(db.cashGap() < 1e-4);
 });
 
 test("a total outage changes nothing and is recorded as an error", async () => {

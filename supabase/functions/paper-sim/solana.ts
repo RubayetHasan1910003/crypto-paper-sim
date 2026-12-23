@@ -13,7 +13,7 @@ import type {
   WhaleLot,
   WhaleProfile,
 } from "./types.ts";
-import { isProvenWhale, lotKey, markOpenLot, profileSwaps } from "./whales.ts";
+import { isProvenWhale, lotKey, markOpenLot, markVanishedLot, profileSwaps } from "./whales.ts";
 
 export const SOLANA_KEY = "solana_whale_copy";
 export const SOLANA_CFG: EngineConfig = {
@@ -29,6 +29,9 @@ const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana";
 const GECKO_PACE_MS = 1700;
 const RUG_LIQUIDITY_USD = 10_000;
 const WHALE_EXIT_USD = 500;
+/** Every pool is read with the same floor, so a whale's smaller sells are never invisible. */
+const MIN_TRACKED_SWAP_USD = 500;
+const MIN_SIGNAL_SWAP_USD = 1000;
 const SIGNAL_WINDOW_MS = 20 * 60_000;
 const TYPICAL_TRADE_USD = 75;
 /** Skip pools where simply getting in and out costs more than this. */
@@ -104,7 +107,12 @@ function passesSafety(s: SolanaTokenSnapshot): boolean {
 type Row = Record<string, unknown>;
 const obj = (v: unknown): Row => (v as Row) ?? {};
 
-async function fetchSnapshots(mints: string[], nowMs: number): Promise<Map<string, SolanaTokenSnapshot>> {
+/** Adds to `answered` every token the provider replied about, whether or not it still lists it. */
+async function fetchSnapshots(
+  mints: string[],
+  nowMs: number,
+  answered: Set<string>,
+): Promise<Map<string, SolanaTokenSnapshot>> {
   const unique = [...new Set(mints.filter((m) => m && !SOLANA_QUOTE_MINTS.has(m)))];
   const out = new Map<string, SolanaTokenSnapshot>();
   const liquidity = (p: Row): number | null => {
@@ -114,6 +122,7 @@ async function fetchSnapshots(mints: string[], nowMs: number): Promise<Map<strin
   for (let i = 0; i < unique.length; i += 25) {
     const chunk = new Set(unique.slice(i, i + 25));
     const data = obj(await fetchJsonRetry(`https://api.dexscreener.com/latest/dex/tokens/${[...chunk].join(",")}`));
+    for (const m of chunk) answered.add(m);
     const best = new Map<string, Row>();
     for (const pair of (data.pairs as Row[] | null) ?? []) {
       const mint = String(obj(pair.baseToken).address ?? "");
@@ -139,7 +148,8 @@ async function fetchSnapshots(mints: string[], nowMs: number): Promise<Map<strin
         buysH1: Number(h1.buys ?? 0),
         sellsH1: Number(h1.sells ?? 0),
         priceChangeH1Pct: Number(obj(pair.priceChange).h1 ?? 0),
-        ageMinutes: created > 0 ? Math.max(0, (nowMs - created) / 60000.0) : 1440.0,
+        // Unknown age counts as brand new, so the safety check rejects it.
+        ageMinutes: created > 0 ? Math.max(0, (nowMs - created) / 60000.0) : 0,
         feeRate: dexFeeRate(dexId, priceUsd, Number(pair.priceNative ?? 0), String(obj(pair.quoteToken).address ?? "")),
         positionSymbol: `${ticker}:${mint.slice(0, 6)}`,
       });
@@ -246,7 +256,8 @@ export function evaluateWhaleEntry(
   let sellSum = 0;
   for (const s of swaps) {
     const age = nowMs - s.timestampMs;
-    if (age < 0 || age > SIGNAL_WINDOW_MS || profiles.get(s.walletAddress)?.is_flagged_mev_or_wash) continue;
+    if (s.volumeUsd < MIN_SIGNAL_SWAP_USD || age < 0 || age > SIGNAL_WINDOW_MS) continue;
+    if (profiles.get(s.walletAddress)?.is_flagged_mev_or_wash) continue;
     if (s.side === "sell") {
       sellSum += s.volumeUsd;
       sellers.add(s.walletAddress);
@@ -264,7 +275,7 @@ export function evaluateWhaleEntry(
       usd: list.reduce((a, s) => a + s.volumeUsd, 0),
       trust: profiles.get(wallet)?.trust_score ?? 0,
     }))
-    .filter((c) => !sellers.has(c.wallet) && c.usd >= 1500)
+    .filter((c) => !sellers.has(c.wallet) && c.usd >= 1500 && c.trust >= 0)
     .sort((a, b) => b.trust - a.trust || b.usd - a.usd);
   if (!conviction.length) return null;
 
@@ -291,6 +302,8 @@ export function evaluateWhaleEntry(
       token_name: snap.tokenName,
       // The pool the whales traded in, which is where their exit will show up.
       pool_address: pool.poolAddress,
+      // The deepest pool, which set our price, fee and safety check.
+      price_pool_address: snap.poolAddress,
       dex_id: snap.dexId,
       fee_rate: snap.feeRate,
       liquidity_usd: round4(liq),
@@ -321,10 +334,11 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   const lotsToMark = await db.getLotsToMark(200);
   const markMints = [...new Set(lotsToMark.map((l) => l.token_mint))].slice(0, 25);
   const mintOf = (p: Position) => String(p.signal_meta.token_mint ?? "");
+  const answered = new Set<string>();
   const snapshots = await attempt("DexScreener", new Map<string, SolanaTokenSnapshot>(), () =>
-    fetchSnapshots([...openPositions.map(mintOf), ...trending.map((p) => p.tokenMint)], nowMs));
+    fetchSnapshots([...openPositions.map(mintOf), ...trending.map((p) => p.tokenMint)], nowMs, answered));
   const markSnapshots = await attempt("lot prices", new Map<string, SolanaTokenSnapshot>(), () =>
-    fetchSnapshots(markMints.filter((m) => !snapshots.has(m)), nowMs));
+    fetchSnapshots(markMints.filter((m) => !snapshots.has(m)), nowMs, answered));
 
   const quotes = new Map<string, BookQuote>();
   const swapsByPool = new Map<string, SolanaSwap[]>();
@@ -337,8 +351,11 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     let price = snap?.priceUsd ?? 0;
     let liq = snap?.liquidityUsd ?? null;
     if (!snap || liq === null || liq < RUG_LIQUIDITY_USD) {
-      const second = await fetchPoolState(pool || snap?.poolAddress || "", mint);
-      if (second) {
+      const pricePool = String(pos.signal_meta.price_pool_address ?? snap?.poolAddress ?? pool);
+      const second = await fetchPoolState(pricePool, mint);
+      // One pool running dry is only a rug when DexScreener has answered. During its outage the
+      // liquidity may simply sit in another pool, so treat that as "unknown" and look again next run.
+      if (second && (second.liquidityUsd >= RUG_LIQUIDITY_USD || answered.has(mint))) {
         price = second.priceUsd;
         liq = second.liquidityUsd;
       }
@@ -357,7 +374,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
         closed = true;
       } else {
         if (pool && !swapsByPool.has(pool)) {
-          const swaps = await attempt(`whale watch ${pos.symbol}`, null, () => fetchPoolSwaps(pool, mint, WHALE_EXIT_USD));
+          const swaps = await attempt(`whale watch ${pos.symbol}`, null, () => fetchPoolSwaps(pool, mint, MIN_TRACKED_SWAP_USD));
           if (swaps) swapsByPool.set(pool, swaps);
         }
         const seller = findWhaleSeller(pos, swapsByPool.get(pool) ?? []);
@@ -377,7 +394,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   const inspected: TrendingPool[] = [];
   for (const p of trending.filter((t) => snapshots.has(t.tokenMint) && passesSafety(snapshots.get(t.tokenMint)!)).slice(0, 4)) {
     if (!swapsByPool.has(p.poolAddress)) {
-      const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(p.poolAddress, p.tokenMint, 1000));
+      const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(p.poolAddress, p.tokenMint, MIN_TRACKED_SWAP_USD));
       if (!swaps) break;
       swapsByPool.set(p.poolAddress, swaps);
     }
@@ -401,9 +418,8 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     const price = (snapshots.get(lot.token_mint) ?? markSnapshots.get(lot.token_mint))?.priceUsd;
     const prof = profiles.get(lot.wallet_address);
     if (!prof) continue;
-    // A missing price still moves the lot to the back of the queue, so dead tokens cannot block it.
-    if (price === undefined) lot.last_marked_at = new Date(nowMs).toISOString();
-    else markOpenLot(prof, lot, price, nowMs);
+    if (price !== undefined) markOpenLot(prof, lot, price, nowMs);
+    else if (answered.has(lot.token_mint)) markVanishedLot(prof, lot, nowMs);
     touched.add(lot.wallet_address);
   }
 

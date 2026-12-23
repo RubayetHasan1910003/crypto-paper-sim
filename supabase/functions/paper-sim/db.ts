@@ -178,5 +178,7 @@ function toLot(r: Row): WhaleLot {
     opened_at: strOrNull(r.opened_at),
     last_swap_at: String(r.last_swap_at),
     last_marked_at: strOrNull(r.last_marked_at),
+    last_buy_at: strOrNull(r.last_buy_at),
+    price_missing_since: strOrNull(r.price_missing_since),
   };
 }

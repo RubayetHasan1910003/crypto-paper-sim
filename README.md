@@ -5,7 +5,7 @@ Paper trading only: no real orders, no wallets, no exchange keys. It measures wh
 ## Strategies
 
 1. `binance_momentum_15m`: buys volume-backed breakouts on closed 15m candles of liquid USDT pairs. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread, `0.10%` fee and `5 bps` slippage per side.
-2. `solana_whale_copy`: copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins). Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: PumpSwap's official market-cap fee tiers (custom pairs `0.30%`, Raydium `0.25%`, other DEXes assumed `0.30%`), spread, size-based price impact and `35 bps` slippage per side. Pools costing more than `3.5%` for a round trip are skipped.
+2. `solana_whale_copy`: copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: PumpSwap's official market-cap fee tiers (custom pairs `0.30%`, Raydium `0.25%`, other DEXes assumed `0.30%`), spread, size-based price impact and `35 bps` slippage per side. Pools costing more than `3.5%` for a round trip are skipped.
 
 Both risk at most 15% of equity per trade and hold at most 4 trades.
 
@@ -31,13 +31,12 @@ PYTHONPATH=src python -m paper_sim
 
 CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_test.sql` on Postgres 17.
 
-## Deploying the version with migrations 004 and 005
+## Rolling out
 
-Order matters. The old function keeps working after step 1.
+Migrations 001 to 004 are live. 004 was run as plain SQL, so it is missing from Supabase's migration list; running it again is harmless.
 
-1. Run `004_atomic_cycles.sql`.
-2. Run `update public.sim_positions set last_checked_at = now() where status = 'open';`, then at once deploy all files in `supabase/functions/paper-sim`, with JWT verification off (see `supabase/config.toml`).
-3. Watch about 20 runs per strategy. Frequent `WARN whale watch` means the main Solana exit is blind; fix that before measuring anything.
+1. Run `006_review_fixes.sql`, then deploy all files in `supabase/functions/paper-sim` with JWT verification off (see `supabase/config.toml`).
+2. Watch about 20 runs per strategy. Frequent `WARN whale watch` means the main Solana exit is blind; fix that before measuring anything.
 
    ```sql
    select strategy_key, count(*) as runs,
@@ -46,10 +45,10 @@ Order matters. The old function keeps working after step 1.
      count(*) filter (where summary like '%WARN%') as warnings
    from public.sim_runs where ran_at > now() - interval '1 hour' group by 1;
    ```
-4. Run `005_retention.sql`.
-5. Start the measured period with `select private.sim_start_new_epoch('epoch1');`. It archives the old books under `<strategy>__epoch1` and opens fresh $500 portfolios. Fill in the start date in `PREREGISTRATION.md`. Trades still open at that moment stay frozen in the archive, so prefer a moment with none.
+3. Run `005_retention.sql`.
+4. When no trade is open, start the measured period with `select private.sim_start_new_epoch('epoch1');`. It archives the old books under `<strategy>__epoch1`, clears whale reputations and opens fresh $500 portfolios. Fill in the start date in `PREREGISTRATION.md`. Reputations from before this point mix old and new scoring and should not be trusted.
 
-To roll back, redeploy the function from commit `3fd2aa5`; migration 004 is compatible with it.
+To roll back step 1, redeploy the function from commit `32e6e7e`; migration 006 is compatible with it.
 
 ## Known limits
 
@@ -57,4 +56,5 @@ To roll back, redeploy the function from commit `3fd2aa5`; migration 004 is comp
 - Copied buys can be up to 20 minutes old. `signal_age_sec` and `price_vs_whale_pct` are stored with each trade to measure what that delay costs.
 - For coins not paired with SOL or USDC, the extra swap into the pairing token is not charged.
 - GeckoTerminal returns at most 300 trades per pool and rate-limits. When whale trades cannot be read, the run summary says `WARN whale watch`.
-- Open whale bags that lose half their value, or are under water after 24h, count as losses. Paper gains are not counted as wins. This is deliberately pessimistic.
+- Open whale bags that lose half their value, or are under water after 24h, count as losses. Paper gains are not counted as wins. A token that providers stop listing for 48h counts as a total loss. This is deliberately pessimistic.
+- Whale trades under $500 are not tracked.

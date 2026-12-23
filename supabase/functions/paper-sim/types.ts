@@ -132,11 +132,14 @@ export interface WhaleLot {
   token_mint: string;
   open_tokens: number;
   open_cost_usd: number;
+  /** Largest holding since the lot opened (the column name predates this meaning). */
   bought_tokens: number;
   realized_pnl_usd: number;
   opened_at: string | null;
   last_swap_at: string;
   last_marked_at: string | null;
+  last_buy_at: string | null;
+  price_missing_since: string | null;
 }
 
 export interface RecentTrade {

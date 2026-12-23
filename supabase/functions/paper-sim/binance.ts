@@ -197,15 +197,16 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     if (!q) {
       closed = handleMissingData(BINANCE_CFG, portfolio, pos, nowMs);
     } else {
+      let minutes: Candle[] = [];
       try {
-        const minutes = await fetchMinutesSince(pos.symbol, Date.parse(pos.last_checked_at), nowMs);
-        closed = applyCandles(BINANCE_CFG, portfolio, pos, minutes, nowMs) ||
-          applyQuote(BINANCE_CFG, portfolio, pos, q, nowMs);
+        minutes = await fetchMinutesSince(pos.symbol, Date.parse(pos.last_checked_at), nowMs);
       } catch (e) {
-        // last_checked_at has not moved, so the next run replays the minutes missed here.
-        notes.push(`WARN ${pos.symbol} not checked: ${errorText(e).slice(0, 80)}`);
-        closed = false;
+        // The live quote below still enforces the stop and the time limit. last_checked_at has not
+        // moved, so the next run replays the minutes missed here.
+        notes.push(`WARN ${pos.symbol} candles missing: ${errorText(e).slice(0, 80)}`);
       }
+      closed = applyCandles(BINANCE_CFG, portfolio, pos, minutes, nowMs) ||
+        applyQuote(BINANCE_CFG, portfolio, pos, q, nowMs);
     }
     if (closed) notes.push(`EXIT ${pos.symbol} (${pos.exit_reason}: ${signedUsd(pos.net_pnl_usd)})`);
     else stillOpen.push(pos);

@@ -2,10 +2,11 @@ import { round4 } from "./engine.ts";
 import type { SolanaSwap, WhaleLot, WhaleProfile } from "./types.ts";
 
 const MEV_FLIP_MS = 45_000;
-/** A lot counts as sold once 90% of it is gone; dust should not keep it open. */
+/** A lot counts as sold once 90% of its largest size is gone; dust should not keep it open. */
 const LOT_DUST_FRACTION = 0.10;
 const LOT_LOSS_FRACTION = 0.50;
 const LOT_STALE_MS = 24 * 3600_000;
+const LOT_VANISHED_MS = 48 * 3600_000;
 
 export const lotKey = (wallet: string, mint: string): string => `${wallet}|${mint}`;
 
@@ -20,6 +21,7 @@ export function computeTrustScore(p: WhaleProfile): number {
 
 export const isProvenWhale = (p: WhaleProfile | undefined): boolean =>
   p !== undefined && !p.is_flagged_mev_or_wash && p.trust_score >= 12.0 && p.completed_roundtrips >= 3 &&
+  p.estimated_pnl_usd > 0 &&
   p.winning_roundtrips * 2 >= p.completed_roundtrips;
 
 function newProfile(wallet: string): WhaleProfile {
@@ -51,14 +53,23 @@ function completeRoundtrip(prof: WhaleProfile, lot: WhaleLot, pnlUsd: number, en
   lot.bought_tokens = 0;
   lot.realized_pnl_usd = 0;
   lot.opened_at = null;
+  lot.last_buy_at = null;
+  lot.price_missing_since = null;
 }
 
 function applySwapToLot(prof: WhaleProfile, lot: WhaleLot, s: SolanaSwap): void {
   if (s.side === "buy") {
     lot.opened_at ??= new Date(s.timestampMs).toISOString();
     lot.open_tokens += s.tokenAmount;
-    lot.bought_tokens += s.tokenAmount;
+    // Peak, not a running total: an active trader's total would make a large holding look like dust.
+    lot.bought_tokens = Math.max(lot.bought_tokens, lot.open_tokens);
     lot.open_cost_usd += s.volumeUsd;
+    lot.last_buy_at = new Date(s.timestampMs).toISOString();
+    return;
+  }
+  // The buy may have scrolled out of the feed since the last run, so check the stored one too.
+  if (lot.last_buy_at && s.timestampMs - Date.parse(lot.last_buy_at) <= MEV_FLIP_MS) {
+    prof.is_flagged_mev_or_wash = true;
     return;
   }
   // A sell without an observed buy has an unknown cost, so it says nothing about skill.
@@ -105,6 +116,8 @@ export function profileSwaps(
       opened_at: null,
       last_swap_at: new Date(0).toISOString(),
       last_marked_at: null,
+      last_buy_at: null,
+      price_missing_since: null,
     };
 
     const buys = mine.filter((s) => s.side === "buy");
@@ -132,11 +145,22 @@ export function profileSwaps(
 }
 
 /**
+ * A token that providers answered about but no longer list. After two days it counts as worthless;
+ * otherwise the worst rugs would be the only losses never recorded.
+ */
+export function markVanishedLot(prof: WhaleProfile, lot: WhaleLot, nowMs: number): void {
+  lot.price_missing_since ??= new Date(nowMs).toISOString();
+  if (nowMs - Date.parse(lot.price_missing_since) >= LOT_VANISHED_MS) markOpenLot(prof, lot, 0, nowMs);
+  else lot.last_marked_at = new Date(nowMs).toISOString();
+}
+
+/**
  * Holding a collapsed bag is a loss even if the whale never sells. Without this, losers stay
  * invisible and every wallet looks skilled. Paper gains are deliberately not credited.
  */
 export function markOpenLot(prof: WhaleProfile, lot: WhaleLot, priceUsd: number, nowMs: number): void {
   lot.last_marked_at = new Date(nowMs).toISOString();
+  if (priceUsd > 0) lot.price_missing_since = null;
   if (lot.open_tokens <= 0 || prof.is_flagged_mev_or_wash) return;
   const unrealized = lot.open_tokens * priceUsd - lot.open_cost_usd;
   const total = lot.realized_pnl_usd + unrealized;

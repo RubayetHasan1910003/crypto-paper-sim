@@ -1,4 +1,4 @@
--- Run after migrations 001, 002 and 004 on a throwaway database. Any failure raises and stops.
+-- Run after migrations 001, 002, 004 and 006 on a throwaway database. Any failure raises and stops.
 do $$
 declare
   k constant text := 'binance_momentum_15m';
@@ -13,7 +13,7 @@ begin
   assert tok is not null, 'first run gets the lease';
   assert public.sim_acquire_lease(k) is null, 'second run is refused';
 
-  buy := '{"market":"binance_spot","symbol":"XUSDT","quantity":1e12,"notional_entry_usd":74.925,"entry_price":1.23456789e-10,
+  buy := '{"market":"binance_spot","symbol":"XUSDT","quantity":606888000000,"notional_entry_usd":74.925,"entry_price":1.23456789e-10,
     "highest_price":1.23456789e-10,"trail_pct":2,"trailing_stop_price":1.2e-10,"take_profit_price":null,"entry_fee_usd":0.075,
     "slippage_bps":5,"entry_reason":"t","signal_meta":{},"signal_key":"XUSDT:1","opened_at":"2026-12-22T12:00:00Z",
     "last_checked_at":"2026-12-22T12:00:00Z"}';
@@ -50,9 +50,29 @@ begin
 
   tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
   assert tok is not null, 'a failed run frees the lease';
+  -- Profit that disagrees with the fill is refused, even though cash was adjusted to match it.
+  failed := false;
+  begin
+    perform public.sim_commit_cycle(k, tok, jsonb_build_object(
+      'updates', jsonb_build_array(jsonb_build_object('id', pos_id, 'status', 'closed', 'highest_price', 2e-10,
+        'trailing_stop_price', 1.9e-10, 'exit_price', 1.32e-10, 'exit_fee_usd', 0.1, 'net_pnl_usd', 50, 'net_pnl_pct', 66,
+        'exit_reason', 'trailing_stop', 'closed_at', now(), 'last_checked_at', now())),
+      'portfolio', '{"cash_usd":550,"realized_pnl_usd":50,"total_fees_usd":0.175,"wins_count":1,"losses_count":0}'::jsonb,
+      'run', '{"scanned_count":1,"opened_count":0,"closed_count":1,"equity_usd":550,"summary":"s"}'::jsonb));
+  exception when raise_exception then failed := sqlerrm like 'Profit does not match%';
+  end;
+  assert failed, 'profit must match the fill';
+
+  failed := false;
+  begin
+    perform private.sim_start_new_epoch('epoch1');
+  exception when raise_exception then failed := true;
+  end;
+  assert failed, 'no new epoch while trades are open';
+
   perform public.sim_commit_cycle(k, tok, jsonb_build_object(
     'updates', jsonb_build_array(jsonb_build_object('id', pos_id, 'status', 'closed', 'highest_price', 2e-10,
-      'trailing_stop_price', 1.9e-10, 'exit_price', 1.9e-10, 'exit_fee_usd', 0.1, 'net_pnl_usd', 5, 'net_pnl_pct', 6.6667,
+      'trailing_stop_price', 1.9e-10, 'exit_price', 1.32e-10, 'exit_fee_usd', 0.1, 'net_pnl_usd', 5, 'net_pnl_pct', 6.6667,
       'exit_reason', 'trailing_stop', 'closed_at', now(), 'last_checked_at', now())),
     'portfolio', '{"cash_usd":505,"realized_pnl_usd":5,"total_fees_usd":0.175,"wins_count":1,"losses_count":0}'::jsonb,
     'run', '{"scanned_count":1,"opened_count":0,"closed_count":1,"equity_usd":505,"summary":"s"}'::jsonb));
@@ -70,6 +90,12 @@ begin
   end;
   assert failed, 'a signal trades once';
   perform public.sim_fail_cycle(k, tok, 'done');
+
+  tok := (public.sim_acquire_lease('solana_whale_copy') ->> 'lease_token')::uuid;
+  perform public.sim_commit_cycle('solana_whale_copy', tok, jsonb_build_object('btc_price_usd', null,
+    'portfolio', '{"cash_usd":500,"realized_pnl_usd":0,"total_fees_usd":0,"wins_count":0,"losses_count":0}'::jsonb,
+    'run', '{"scanned_count":1,"opened_count":0,"closed_count":0,"equity_usd":500,"summary":"s"}'::jsonb));
+  assert (select count(*) from public.sim_equity_daily where btc_close_usd = 90000) = 2, 'both strategies get the BTC benchmark';
 
   insert into public.sim_whale_wallets (wallet_address) values ('w');
   perform private.sim_start_new_epoch('epoch1');

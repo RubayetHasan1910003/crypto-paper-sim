@@ -59,4 +59,5 @@ jobs:
             -f supabase/migrations/001_init_paper_trading_simulator.sql \
             -f supabase/migrations/002_add_solana_whale_simulator.sql \
             -f supabase/migrations/004_atomic_cycles.sql \
+            -f supabase/migrations/006_review_fixes.sql \
             -f tests/sql/atomic_cycles_test.sql
