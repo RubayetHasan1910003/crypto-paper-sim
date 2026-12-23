@@ -14,6 +14,7 @@ let token: Record<string, unknown> | number;
 let symbol: string;
 let trades: Array<{ wallet: string; side: "buy" | "sell"; t: number; usd: number }>;
 let calls: string[];
+let pools: number;
 
 beforeEach(() => {
   db = new FakeDb(ETHEREUM.strategyKey);
@@ -22,6 +23,7 @@ beforeEach(() => {
   symbol = "PEPE";
   trades = [{ wallet: "0xAA", side: "buy", t: T0 - 5 * MIN, usd: 2500 }, { wallet: "0xBB", side: "buy", t: T0 - 4 * MIN, usd: 2500 }];
   calls = [];
+  pools = 1;
   mockApi((u) => {
     calls.push(u.host + u.pathname);
     if (u.host.includes("goplus")) return typeof token === "number" ? token : { code: 1, result: { [low(TOKEN)]: token } };
@@ -35,13 +37,13 @@ beforeEach(() => {
     }
     if (u.pathname.includes("trending")) {
       return {
-        data: [{
-          attributes: { address: "0xp00l", reserve_in_usd: "900000", name: `${symbol} / WETH 0.3%` },
+        data: Array.from({ length: pools }, (_, i) => ({
+          attributes: { address: i ? `0xp00l${i}` : "0xp00l", reserve_in_usd: "900000", name: `${symbol} / WETH 0.3%` },
           relationships: {
             dex: { data: { id: "uniswap_v3" } },
             base_token: { data: { id: `eth_${low(TOKEN)}` } }, quote_token: { data: { id: `eth_${low(WETH)}` } },
           },
-        }],
+        })),
       };
     }
     return {
@@ -148,4 +150,23 @@ test("between turns an open trade is still watched, with one GeckoTerminal call 
   await runEthWhaleCopy(db.asDb(), false);
   assert.equal(db.positions.length, 0);
   assert.ok(!calls.some((c) => c.includes("geckoterminal")));
+});
+
+test("a scan reads three pools, and fewer while trades are open, so the whale watch keeps its place", async () => {
+  pools = 10;
+  trades = [];
+  for (const [open, reads] of [[0, 3], [1, 2], [2, 1], [4, 1]]) {
+    db = new FakeDb(ETHEREUM.strategyKey);
+    for (let i = 0; i < open; i++) {
+      db.hold({
+        market: "eth_dex", symbol: `X:${i}`, entry_price: 0.002, highest_price: 0.002, trail_pct: 14, trailing_stop_price: 0.0017,
+        quantity: 74.925 / 0.002, signal_meta: { token_mint: low(TOKEN), pool_address: `0xheld${i}`, copied_whales: ["0xaa"] },
+      });
+    }
+    calls = [];
+    await runEthWhaleCopy(db.asDb(), true);
+    const read = calls.filter((c) => c.endsWith("/trades"));
+    assert.equal(read.filter((c) => c.includes("0xheld")).length, open);
+    assert.equal(read.filter((c) => c.includes("0xp00l")).length, reads);
+  }
 });

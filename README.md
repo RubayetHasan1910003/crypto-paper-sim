@@ -18,7 +18,7 @@ Six separate $500 books, so each result can be read on its own. Each risks at mo
 
 ## How a run works
 
-`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs run every 3 minutes. GeckoTerminal, the source of all whale trades, limits calls per minute, so the four whale books check their open trades on every run but take turns looking for new ones (`isScanTurn`): each chain scans every 12 minutes. The jobs start in different minutes: when all four shared one, a scan throttled the whale watch of the others, which matters more.
+`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs run every 3 minutes. GeckoTerminal, the source of all whale trades, limits calls per minute, so the four whale books check their open trades on every run but take turns looking for new ones (`isScanTurn`): each chain scans every 12 minutes. A scan reads the trades of 3 pools, one fewer per open trade and at least 1. The jobs start in different minutes: when all four shared one, a scan throttled the whale watch of the others, which matters more.
 
 Each strategy then:
 
@@ -51,7 +51,7 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 012 (005 was withdrawn), and the bot function from commit `26dca0d`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 012 again is harmless, but do not rerun 004 to 011 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 012 (005 was withdrawn), and the bot function from commit `BOTSHA`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 012 again is harmless, but do not rerun 004 to 011 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 

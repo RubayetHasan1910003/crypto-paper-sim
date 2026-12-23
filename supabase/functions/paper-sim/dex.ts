@@ -351,6 +351,12 @@ async function fetchTokenTax(chain: Chain, mint: string): Promise<number | null>
   return worst <= MAX_TOKEN_TAX ? worst : null;
 }
 
+/**
+ * Pools whose trades one scan reads. GeckoTerminal starts refusing after roughly five calls a minute, so
+ * every open trade, whose whale watch costs a call of its own, takes one away.
+ */
+const poolsToInspect = (openTrades: number): number => Math.max(1, 3 - openTrades);
+
 const SCAN_ORDER = [SOLANA, BNB_CHAIN, BASE, ETHEREUM];
 const SCAN_TURN_MS = 3 * 60_000;
 /**
@@ -439,7 +445,7 @@ async function decide(chain: Chain, scan: boolean, db: SupabaseDb, { portfolio }
   }
 
   const inspected: TrendingPool[] = [];
-  for (const p of trending.filter((t) => isTradable(chain, snapshots.get(t.tokenMint))).slice(0, 4)) {
+  for (const p of trending.filter((t) => isTradable(chain, snapshots.get(t.tokenMint))).slice(0, poolsToInspect(openPositions.length))) {
     if (!swapsByPool.has(p.poolAddress)) {
       const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(chain, p.poolAddress, p.tokenMint, MIN_TRACKED_SWAP_USD, geckoDeadline));
       if (!swaps) break;
