@@ -75,13 +75,13 @@ a{color:var(--binance)}
 .more td{white-space:normal}
 @media (max-width:640px){
  .hero{font-size:32px}
- #trades thead{display:none}
- #trades tr{display:grid;grid-template-columns:1fr 1fr;padding:12px 0;border-bottom:1px solid var(--line)}
- #trades td{border:0;padding:3px 0;text-align:left}
- #trades td:not(.n){padding-left:0}
- #trades td:nth-child(2n){text-align:right}
- #trades td[data-l]::before{content:attr(data-l);display:block;color:var(--ink2);font-size:12px}
- #trades td.wide{grid-column:1/-1;text-align:left}
+ .stack thead{display:none}
+ .stack tr{display:grid;grid-template-columns:1fr 1fr;padding:12px 0;border-bottom:1px solid var(--line)}
+ .stack td{border:0;padding:3px 0;text-align:left}
+ .stack td:not(.n){padding-left:0}
+ .stack td:nth-child(2n){text-align:right}
+ .stack td[data-l]::before{content:attr(data-l);display:block;color:var(--ink2);font-size:12px}
+ .stack td.wide{grid-column:1/-1;text-align:left}
 }
 </style>
 </head>
@@ -103,6 +103,7 @@ a{color:var(--binance)}
   <div id="overview" role="tabpanel" aria-labelledby="tab-overview">
   <section class="card" id="phase"></section>
   <div class="pair" id="cards"></div>
+  <section class="card" id="holding"></section>
   <section class="card">
     <h2>Account value over time</h2>
     <p class="sub">Each line starts at $500. “Holding BTC” is what the same $500 would be worth if you had simply bought Bitcoin on day one.</p>
@@ -113,7 +114,7 @@ a{color:var(--binance)}
   <section class="card">
     <h2>Latest trades</h2>
     <p class="sub">Result = price move − costs. The split is an estimate; the result is exact. Times are Bangladesh time.</p>
-    <div class="scroll"><table id="trades"></table></div>
+    <div class="scroll"><table id="trades" class="stack"></table></div>
     <p style="margin-top:12px"><button type="button" id="all-trades">See all trades</button></p>
   </section>
   <section class="card terms">
@@ -122,7 +123,8 @@ a{color:var(--binance)}
       <dt>Trailing stop</dt><dd>A sell level that follows the price up but never comes down. It locks in part of a gain.</dd>
       <dt>Whale</dt><dd>A wallet that trades large amounts. The Solana strategy copies them.</dd>
       <dt>Largest drop</dt><dd>The biggest fall from a high point so far, also called maximum drawdown.</dd>
-      <dt>Open trades value</dt><dd>What the coins held right now would fetch if sold.</dd>
+      <dt>Unrealized PnL</dt><dd>Profit or loss on coins not sold yet: what you would gain or lose if everything were sold now, after all costs. It changes until the bot sells.</dd>
+      <dt>Open trades value</dt><dd>What the held coins were worth at the bot’s last check, before the cost of selling.</dd>
     </dl></details>
   </section>
   </div>
@@ -148,7 +150,7 @@ const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "n
 const price = (v) => "$" + Number(v).toLocaleString("en-US", { maximumSignificantDigits: 5 });
 const keyLine = (name) => { const n = el("i", { className: "key" }); n.style.background = `var(${NAMES[name][1]})`; return n; };
 
-let data = null, btc = null, viewKey = "", tab = "overview";
+let data = null, btc = null, holdings = null, viewKey = "", tab = "overview";
 
 function readKey() {
   const m = /k=([0-9a-f]{64})/.exec(location.hash);
@@ -293,12 +295,101 @@ function held(t) {
   const m = (Date.parse(t.closed_at || new Date().toISOString()) - Date.parse(t.opened_at)) / 6e4;
   return m < 90 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} hours`;
 }
+const cell = (label, cls, ...kids) => { const c = el("td", { className: cls }, ...kids); if (label) c.dataset.l = label; return c; };
+const coinName = (t) => t.symbol.replace(/USDT$|:.*$/, "");
+
+// ---- Open trades with live prices. Display only: the bot reads its own prices and never sees these.
+let lastPrices = {};
+try { lastPrices = JSON.parse(localStorage.getItem("dashPrices")) || {}; } catch { /* Start without remembered prices. */ }
+
+async function getJson(url) {
+  const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(String(r.status));
+  return r.json();
+}
+/** Same spread and price impact as makeDexQuote in the bot, for selling the whole position. */
+function dexBid(quantity, priceUsd, liq) {
+  const half = liq >= 25e4 ? 0.0006 : liq >= 1e5 ? 0.001 : 0.0018;
+  return (priceUsd * (1 - half)) / (1 + (quantity * priceUsd) / Math.max(liq / 2, 1));
+}
+async function binanceBids(list) {
+  const symbols = encodeURIComponent(JSON.stringify(list.map((t) => t.symbol)));
+  const rows = await getJson(`https://data-api.binance.vision/api/v3/ticker/bookTicker?symbols=${symbols}`);
+  return list.map((t) => [t.id, Number(rows.find((x) => x.symbol === t.symbol)?.bidPrice)]);
+}
+async function solanaBids(list) {
+  const mints = [...new Set(list.map((t) => t.signal_meta.token_mint))];
+  const pairs = await getJson(`https://api.dexscreener.com/tokens/v1/solana/${mints.join(",")}`);
+  return list.map((t) => {
+    // Like the bot, use the pool with the most money in it.
+    const best = pairs.filter((x) => x.baseToken?.address === t.signal_meta.token_mint && Number(x.priceUsd) > 0 && x.liquidity?.usd != null)
+      .sort((a, b) => b.liquidity.usd - a.liquidity.usd)[0];
+    return [t.id, best ? dexBid(Number(t.quantity), Number(best.priceUsd), Number(best.liquidity.usd)) : NaN];
+  });
+}
+/** The price behind the bot's last account value. Only knowable when the strategy holds one coin. */
+function botCheckPrice(t) {
+  const s = data.strategies.find((x) => x.key === t.strategy_key);
+  if (!s || s.last_status !== "ok" || t.data_missing_since || holdings.filter((x) => x.strategy_key === s.key).length !== 1) return null;
+  const at = Date.parse(s.last_run_at), bid = (s.equity - s.cash) / t.quantity;
+  return bid > 0 && at >= Date.parse(t.opened_at) ? { bid, at } : null;
+}
+async function loadHoldings() {
+  try {
+    const r = await fetch(`${API}?view=trades&filter=open&sort=opened_at`, { headers: { "x-dashboard-key": viewKey }, cache: "no-store" });
+    if (!r.ok) return;
+    holdings = (await r.json()).rows;
+  } catch { return; /* Keep showing the previous list. */ }
+  const of = (k) => holdings.filter((t) => t.strategy_key.startsWith(k));
+  const jobs = [[of("binance"), binanceBids], [of("solana"), solanaBids]].filter(([list]) => list.length).map(([list, load]) => load(list));
+  const live = (await Promise.allSettled(jobs)).flatMap((x) => (x.status === "fulfilled" ? x.value : []));
+  const at = Date.now(), next = {};
+  for (const t of holdings) {
+    const bid = live.find(([id]) => id === t.id)?.[1];
+    // Without a fresh price, keep whichever known price is newest and show how old it is.
+    const known = bid > 0 ? { bid, at } : [lastPrices[t.id], botCheckPrice(t)].filter(Boolean).sort((a, b) => b.at - a.at)[0];
+    if (known) next[t.id] = known;
+  }
+  lastPrices = next;
+  try { localStorage.setItem("dashPrices", JSON.stringify(next)); } catch { /* Remembering prices is optional. */ }
+}
+/** Same sum as closePosition in the bot: sell now, pay slippage and fee, subtract everything paid. */
+function sellNow(t, bid) {
+  const paid = Number(t.notional_entry_usd) + Number(t.entry_fee_usd), feeRate = t.entry_fee_usd / t.notional_entry_usd;
+  const worth = t.quantity * bid * (1 - t.slippage_bps / 1e4) * (1 - feeRate);
+  return { paid, worth, pnl: worth - paid };
+}
+function renderHoldings() {
+  const box = $("holding"), title = el("h2", { textContent: "What the bot holds now" }), note = (text) => el("p", { className: "sub", textContent: text });
+  if (!holdings) return box.replaceChildren(title, note("Could not load the open trades. Retrying every minute."));
+  if (!holdings.length) return box.replaceChildren(title, note("Nothing right now. When the bot buys a coin, it appears here with its live price and unrealized PnL."));
+  const list = holdings.map((t) => { const p = lastPrices[t.id]; return { t, p, now: p && sellNow(t, p.bid) }; });
+  const result = (v, paid) => [el("b", { className: tone(v), textContent: signed(v) }), el("small", { textContent: pct((v / paid) * 100) })];
+  const rows = list.map(({ t, p, now }) => {
+    const stop = Number(t.trailing_stop_price), old = p && Date.now() - p.at > 3 * 6e4;
+    return el("tr", {},
+      cell("", "", el("b", { textContent: coinName(t) }), el("small", { textContent: strategy(t.strategy_key) })),
+      cell("Unrealized PnL", "n", ...(now ? result(now.pnl, now.paid) : ["–"])),
+      cell("Price now", "n", p ? price(p.bid) : "No price yet", ...(p ? [el("small", { textContent: `${old ? "Old price, from " + when.format(p.at) : "Updated " + time.format(p.at)}` })] : [])),
+      cell("Worth now", "n", now ? usd(now.worth) : "–", el("small", { textContent: `${money(Number(t.notional_entry_usd) + Number(t.entry_fee_usd))} paid` })),
+      cell("Bought", "", when.format(Date.parse(t.opened_at)), el("small", { textContent: `at ${price(t.entry_price)}, held ${held(t)}` })),
+      cell("Trailing stop", "", price(stop), el("small", { textContent: !p ? "sells if price falls to this" : p.bid <= stop ? "reached, sells at the next check" : `${((1 - stop / p.bid) * 100).toFixed(1)}% below the price now` })),
+      cell("Profit target", "", t.take_profit_price ? price(t.take_profit_price) : "None", ...(p && t.take_profit_price ? [el("small", { textContent: `${((t.take_profit_price / p.bid - 1) * 100).toFixed(0)}% above the price now` })] : [])));
+  });
+  const heads = ["Coin", "Unrealized PnL", "Price now", "Worth now", "Bought", "Trailing stop", "Profit target"].map((h, i) => el("th", { className: i > 0 && i < 4 ? "n" : "", textContent: h }));
+  const total = [];
+  if (list.length > 1 && list.every((x) => x.now)) {
+    const sum = (k) => list.reduce((a, x) => a + x.now[k], 0), v = sum("pnl");
+    total.push(el("p", {}, "All open trades: ", el("b", { className: tone(v), textContent: `${signed(v)} (${pct((v / sum("paid")) * 100)})` })));
+  }
+  box.replaceChildren(title, note("Profit or loss if everything were sold now, after all costs. Prices update every minute while this page is open; the bot itself checks every 3 minutes."),
+    ...total, el("div", { className: "scroll" }, el("table", { className: "stack" }, el("thead", {}, el("tr", {}, ...heads)), el("tbody", {}, ...rows))));
+}
 function renderTrades() {
   const list = data.trades.slice(0, 8);
   if (!list.length) return $("trades").replaceChildren(el("tbody", {}, el("tr", {}, el("td", { className: "wide", textContent: "No trades yet. The bot checks for one every 3 minutes." }))));
-  const cell = (label, cls, ...kids) => { const c = el("td", { className: cls }, ...kids); if (label) c.dataset.l = label; return c; };
   const rows = list.map((t) => {
-    const coin = t.symbol.replace(/USDT$|:.*$/, ""), open = t.status === "open", s = open ? null : split(t);
+    const coin = coinName(t), open = t.status === "open", s = open ? null : split(t);
     return el("tr", {},
       cell("", "", el("b", { textContent: coin }), el("small", { textContent: NAMES[t.key][0] })),
       cell("", "n", el("b", { className: open ? "" : tone(t.net_pnl_usd), textContent: open ? "Open" : signed(t.net_pnl_usd) }), el("small", { textContent: open ? `${usd(t.notional_entry_usd)} in` : pct(t.net_pnl_pct) })),
@@ -335,7 +426,7 @@ const VIEWS = {
     title: "Trades", help: "Every practice trade. Press “Details” to see why it was bought, which whales were copied and where it would sell.",
     search: "Search coin", archive: true, filters: [...STRATS, ["open", "Open"], ["won", "Won"], ["lost", "Lost"]],
     cols: [
-      ["Coin", (t) => el("b", { textContent: t.symbol.replace(/USDT$|:.*$/, "") }), "symbol"], ["Strategy", (t) => strategy(t.strategy_key)],
+      ["Coin", (t) => el("b", { textContent: coinName(t) }), "symbol"], ["Strategy", (t) => strategy(t.strategy_key)],
       ["Result", (t) => (t.status === "open" ? "Open" : gain(t.net_pnl_usd)), "net_pnl_usd", "n"], ["Result %", (t) => (t.net_pnl_pct == null ? "–" : pct(Number(t.net_pnl_pct))), "net_pnl_pct", "n"],
       ["Bought", (t) => date(t.opened_at), "opened_at"], ["Sold", (t) => date(t.closed_at), "closed_at"], ["Held", (t) => held(t)], ["Why it ended", (t) => exitText(t.exit_reason)],
     ],
@@ -497,10 +588,10 @@ async function refresh() {
     if (r.status === 401) return showGate("This link is not valid. Check that you copied all of it.");
     if (!r.ok) throw new Error(String(r.status));
     data = await r.json();
-    await loadBtc();
+    await Promise.all([loadBtc(), loadHoldings()]);
     const first = $("app").hidden;
     $("gate").hidden = true; $("app").hidden = false;
-    renderStatus(); renderPhase(); renderCards(); renderTrades();
+    renderStatus(); renderPhase(); renderCards(); renderHoldings(); renderTrades();
     if (first) openTab(tab);
     else if (tab === "overview") renderChart();
     else loadTable();
