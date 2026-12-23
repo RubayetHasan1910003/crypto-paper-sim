@@ -1,14 +1,12 @@
-name: Crypto 15m Paper Simulator (Binance + Solana Whales)
+name: CI Tests & On-Demand Simulator (Scheduled live in Supabase pg_cron)
 
 on:
-  schedule:
-    # Offset off-peak minutes (instead of :00/:15/:30/:45 thundering-herd marks)
-    # to minimize GitHub Actions global cron queue drops.
-    - cron: "4,19,34,49 * * * *"
+  push:
+    branches: ["main"]
   workflow_dispatch:
     inputs:
       strategy:
-        description: "Strategy to run"
+        description: "Manual on-demand strategy run (3-min automated schedule runs natively in Supabase pg_cron)"
         required: false
         default: "all"
         type: choice
@@ -18,14 +16,14 @@ on:
           - solana_whale_copy
 
 concurrency:
-  group: paper-sim-all-15m
+  group: paper-sim-manual
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  simulate:
+  verify_and_optional_run:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -42,21 +40,11 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
 
-      - name: Execute 15m paper-trading cycle (Binance + Solana Whales)
+      - name: Execute manual paper-trading cycle (workflow_dispatch only)
+        if: github.event_name == 'workflow_dispatch'
         env:
           PYTHONPATH: src
-          EVENT_NAME: ${{ github.event_name }}
           STRATEGY_CHOICE: ${{ inputs.strategy || 'all' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-        run: |
-          if [ -z "$SUPABASE_SECRET_KEY" ]; then
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "::error::Missing SUPABASE_SECRET_KEY in GitHub Repository Secrets (Settings -> Secrets and variables -> Actions)."
-              exit 1
-            fi
-            echo "::warning::SUPABASE_SECRET_KEY not set yet; running keyless dry-run cycle."
-            python -m paper_sim --strategy "$STRATEGY_CHOICE" --dry-run
-          else
-            python -m paper_sim --strategy "$STRATEGY_CHOICE"
-          fi
+        run: python -m paper_sim --strategy "$STRATEGY_CHOICE"

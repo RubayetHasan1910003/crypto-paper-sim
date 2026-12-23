@@ -146,10 +146,9 @@ class SupabaseRestStorage:
 
         self._rest_base = f"{clean_url}/rest/v1"
         self._timeout = timeout_sec
-        self._base_headers = {
-            "apikey": clean_key,
-            "Authorization": f"Bearer {clean_key}",
-        }
+        self._base_headers: dict[str, str] = {"apikey": clean_key}
+        if not clean_key.startswith("sb_"):
+            self._base_headers["Authorization"] = f"Bearer {clean_key}"
 
     @classmethod
     def from_env(cls) -> SupabaseRestStorage:
