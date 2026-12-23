@@ -1,4 +1,4 @@
--- Run after vault_stub.sql, 001, 002, 004, 006 and 007 on a throwaway database.
+-- Run after supabase_stub.sql, 001, 002, 004, 006, 007 and 008 on a throwaway database.
 do $$
 declare
   k text;

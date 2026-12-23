@@ -1,6 +1,6 @@
 # Pre-registration: epoch 2
 
-Written 2026-12-23, before any epoch 2 trade exists. Start date (UTC): **to be filled in when `sim_start_new_epoch` is run**.
+Written 2026-12-23, before any epoch 2 trade exists. The start is the `created_at` of the two live rows in `sim_portfolios`, set by the database when the period begins.
 
 The rules are fixed first so that the result cannot be explained away or tuned afterwards.
 
@@ -10,9 +10,10 @@ Does either strategy make money after costs, and more than simply holding BTC?
 
 ## Rules
 
-- Code and thresholds stay frozen as of the commit deployed at the start. A bug that changes trades ends the epoch and starts a new one. Parameters are not tuned on epoch 2 data.
+- Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen at commit `55d0ba0`. The dashboard may change. A bug that changes trades ends the epoch and starts a new one. Parameters are not tuned on epoch 2 data.
 - Each strategy is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence".
 - Looking at the scoreboard earlier is fine. Stopping early because it looks good is not.
+- If the database nears 400 MB, export and then remove only wallets unseen for 30 days with fewer than 3 completed round trips, plus lots untouched for 30 days. No other data is removed during the epoch.
 
 ## Pass: all four must hold
 

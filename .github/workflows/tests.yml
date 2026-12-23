@@ -52,7 +52,7 @@ jobs:
       PGPASSWORD: throwaway
     steps:
       - uses: actions/checkout@v4
-      # 003 and 005 need Supabase-only extensions (pg_cron, pg_net, Vault).
+      # 003 needs Supabase-only extensions (pg_cron, pg_net, Vault).
       - run: |
           psql -v ON_ERROR_STOP=1 \
             -c "create role anon" -c "create role authenticated" -c "create role service_role" \
@@ -60,7 +60,9 @@ jobs:
             -f supabase/migrations/002_add_solana_whale_simulator.sql \
             -f supabase/migrations/004_atomic_cycles.sql \
             -f supabase/migrations/006_review_fixes.sql \
-            -f tests/sql/vault_stub.sql \
+            -f tests/sql/supabase_stub.sql \
             -f supabase/migrations/007_dashboard.sql \
+            -f supabase/migrations/008_keep_history.sql \
             -f tests/sql/dashboard_test.sql \
+            -f tests/sql/epoch_start_test.sql \
             -f tests/sql/atomic_cycles_test.sql
