@@ -23,7 +23,7 @@ The Python package in `src/paper_sim` is an in-memory dry run and cannot write t
 
 ## Dashboard
 
-`docs/index.html` is served by GitHub Pages. It reads from the `dashboard` Edge Function, which checks a private view key (Vault secret `paper_sim_dashboard_key`) and can only read (`007_dashboard.sql`). The key travels in the link after `#`, so it is never sent to GitHub. To revoke a leaked link, change the secret:
+`docs/index.html` is served by GitHub Pages. It reads from the `dashboard` Edge Function, which checks a private view key (Vault secret `paper_sim_dashboard_key`) and can only read (`007_dashboard.sql` for the overview, `009_dashboard_tables.sql` for the table tabs). The key travels in the link after `#`, so it is never sent to GitHub. To revoke a leaked link, change the secret:
 
 ```sql
 select vault.update_secret((select id from vault.secrets where name = 'paper_sim_dashboard_key'),
@@ -42,7 +42,7 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 008 (005 was withdrawn), and the bot function from commit `55d0ba0`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running them again is harmless. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 009 (005 was withdrawn), and the bot function from commit `55d0ba0`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running them again is harmless. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 **Measured period.** This temporary job checks every minute and starts the period once no trade is open, the last 20 runs of both strategies had no error, and the whale watch has worked in 20 runs that held a Solana trade. It archives the old books under `<strategy>__epoch1` and whale data in the `private` schema, opens fresh $500 portfolios, then removes itself:
 
