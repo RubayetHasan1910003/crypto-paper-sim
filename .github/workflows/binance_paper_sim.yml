@@ -2,7 +2,9 @@ name: Crypto 15m Paper Simulator (Binance + Solana Whales)
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    # Offset off-peak minutes (instead of :00/:15/:30/:45 thundering-herd marks)
+    # to minimize GitHub Actions global cron queue drops.
+    - cron: "4,19,34,49 * * * *"
   workflow_dispatch:
     inputs:
       strategy:
