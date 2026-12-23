@@ -34,10 +34,11 @@ const TYPICAL_TRADE_USD = 75;
 /** Skip pools where simply getting in and out costs more than this. */
 const MAX_ROUNDTRIP_COST_PCT = 3.5;
 const WSOL = "So11111111111111111111111111111111111111112";
+const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 const SOLANA_QUOTE_MINTS = new Set([
   WSOL,
-  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  USDC,
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
   "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
   "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
@@ -45,7 +46,7 @@ const SOLANA_QUOTE_MINTS = new Set([
 ]);
 
 // PumpSwap total fee % per side by market cap (price x 1bn tokens), from https://pump.fun/docs/fees
-// (read 2026-12-23). First table: pools priced in SOL; second: all others, by USD.
+// (read 2026-12-23). First table: pools paired with SOL; second: pools paired with USDC.
 const PUMPSWAP_SOL_TIERS: ReadonlyArray<readonly [number, number]> = [
   [98_240, 0.30], [93_330, 0.325], [88_400, 0.35], [83_500, 0.375], [78_590, 0.40], [73_681, 0.425], [68_770, 0.45],
   [63_860, 0.475], [58_940, 0.50], [54_030, 0.525], [49_120, 0.55], [44_210, 0.60], [39_300, 0.65], [34_380, 0.70],
@@ -59,6 +60,10 @@ const PUMPSWAP_USD_TIERS: ReadonlyArray<readonly [number, number]> = [
   [0, 1.25],
 ];
 
+// Coins paired with anything else pay a flat fee after graduation. Coins with "Holder Rewards" can cost
+// more, which the public feeds do not reveal.
+const PUMPSWAP_CUSTOM_PAIR_FEE = 0.003;
+
 /**
  * Swap fee per side. PumpSwap pools are all treated as "canonical" (the dearer case) because the
  * public feeds do not say. Orca and Meteora fees vary per pool; 0.30% there is an assumption.
@@ -66,6 +71,7 @@ const PUMPSWAP_USD_TIERS: ReadonlyArray<readonly [number, number]> = [
 export function dexFeeRate(dexId: string, priceUsd: number, priceNative: number, quoteMint: string): number {
   if (dexId === "raydium") return 0.0025;
   if (dexId !== "pumpswap") return SOLANA_CFG.feeRate;
+  if (quoteMint !== WSOL && quoteMint !== USDC) return PUMPSWAP_CUSTOM_PAIR_FEE;
   const [tiers, cap] = quoteMint === WSOL && priceNative > 0
     ? [PUMPSWAP_SOL_TIERS, priceNative * 1e9]
     : [PUMPSWAP_USD_TIERS, priceUsd * 1e9];
@@ -359,7 +365,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
           closePosition(feeRate, portfolio, pos, fill, `whale_exit(${seller})`, nowMs);
           closed = true;
         } else {
-          closed = applyQuote(SOLANA_CFG, portfolio, pos, quote, nowMs, feeRate);
+          closed = applyQuote(SOLANA_CFG, portfolio, pos, quote, nowMs, { feeRate, raiseStop: true });
         }
       }
       pos.last_checked_at = new Date(nowMs).toISOString();

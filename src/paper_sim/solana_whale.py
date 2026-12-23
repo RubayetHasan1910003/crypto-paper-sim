@@ -405,7 +405,13 @@ def run_solana_whale_cycle(
         was_closed = sim.apply_new_candles(portfolio, pos, minutes, now_utc)
         if not was_closed:
             _, was_closed, _ = sim.evaluate_open_position(
-                portfolio, pos, quote, quote.bid_price, quote.bid_price, now_utc
+                portfolio,
+                pos,
+                quote,
+                quote.bid_price,
+                quote.bid_price,
+                now_utc,
+                raise_stop=not minutes,
             )
         storage.update_position(pos)
         if was_closed:

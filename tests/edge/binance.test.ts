@@ -64,6 +64,20 @@ test("a trade that only rises is never stopped by its own earlier low", async ()
   assert.ok(Math.abs(db.positions[0].trailing_stop_price - 112 * 0.98) < 1e-9);
 });
 
+test("a mid-minute quote cannot raise the stop above a low from earlier in that minute", async () => {
+  db.hold({});
+  minutes = [k(T0, MIN, 100, 100, 100, 100), k(T0 + MIN, MIN, 100, 100, 100, 100)];
+  clock.now = T0 + 2 * MIN + 20_000;
+  bids.DOGEUSDT = 104;
+  await runBinanceMomentum(db.asDb());
+  minutes.push(k(T0 + 2 * MIN, MIN, 100, 105, 100, 105));
+  clock.now += 3 * MIN;
+  bids.DOGEUSDT = 105;
+  await runBinanceMomentum(db.asDb());
+  assert.equal(db.positions[0].status, "open");
+  assert.equal(db.positions[0].highest_price, 105);
+});
+
 test("a dip between runs triggers the stop that was active at that moment", async () => {
   db.hold({});
   minutes = [k(T0, MIN, 100, 110, 100, 110), k(T0 + MIN, MIN, 110, 110, 107, 109)];

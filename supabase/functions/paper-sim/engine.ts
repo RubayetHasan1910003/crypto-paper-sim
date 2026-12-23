@@ -91,15 +91,20 @@ export function applyCandles(
   return false;
 }
 
-/** Applies the live quote after any candles. Returns true when the position closed. */
+/**
+ * Applies the live quote after any candles. Returns true when the position closed.
+ * Set `raiseStop` only when no candles are replayed: a mid-minute quote that raised the stop would
+ * later be compared with a low from earlier in that same minute.
+ */
 export function applyQuote(
   cfg: EngineConfig,
   portfolio: PortfolioState,
   pos: Position,
   quote: BookQuote,
   nowMs: number,
-  feeRate = cfg.feeRate,
+  opts: { feeRate?: number; raiseStop?: boolean } = {},
 ): boolean {
+  const feeRate = opts.feeRate ?? cfg.feeRate;
   const fill = quote.bidPrice * (1 - cfg.slippageBps / 10000);
   pos.data_missing_since = null;
   if (quote.bidPrice <= pos.trailing_stop_price) {
@@ -110,7 +115,7 @@ export function applyQuote(
     closePosition(feeRate, portfolio, pos, pos.take_profit_price * (1 - cfg.slippageBps / 10000), "take_profit", nowMs);
     return true;
   }
-  ratchet(pos, quote.bidPrice);
+  if (opts.raiseStop) ratchet(pos, quote.bidPrice);
   if (nowMs - Date.parse(pos.opened_at) >= cfg.maxHoldHours * 3600_000) {
     closePosition(feeRate, portfolio, pos, fill, `time_stop_${Math.trunc(cfg.maxHoldHours)}h`, nowMs);
     return true;

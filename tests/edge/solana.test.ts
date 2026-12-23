@@ -143,7 +143,8 @@ test("losing the discovery feed does not stop exits", async () => {
 test("costs: PumpSwap tiers, dearer thin pools, and entries refused when costs are too high", async () => {
   assert.equal(dexFeeRate("pumpswap", 0.00005, 0.0000003, WSOL), 0.0125);
   assert.equal(dexFeeRate("pumpswap", 0.0017, 0.0000289, WSOL), 0.008);
-  assert.equal(dexFeeRate("pumpswap", 0.05, 0.05, "USDC"), 0.003);
+  assert.equal(dexFeeRate("pumpswap", 0.0017, 0.0017, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), 0.01);
+  assert.equal(dexFeeRate("pumpswap", 0.0001, 0.05, "SomeOtherCoin"), 0.003);
   assert.ok(makeDexQuote("X", 1, 10_000).bidPrice < makeDexQuote("X", 1, 100_000).bidPrice);
 
   pair = { ...makePair(0.0001, 40_000), dexId: "pumpswap" };

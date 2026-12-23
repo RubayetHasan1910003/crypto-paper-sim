@@ -47,6 +47,7 @@ class PaperTradingEngine:
         interval_high: float,
         interval_low: float,
         now_utc: datetime | None = None,
+        raise_stop: bool = True,
     ) -> tuple[Position, bool, bool]:
         """Evaluate an open position against live quote and intra-bar high/low.
 
@@ -76,7 +77,7 @@ class PaperTradingEngine:
 
         # 3. Ratchet highest_price and trailing_stop_price upward (never downward)
         modified = False
-        if effective_high > position.highest_price:
+        if raise_stop and effective_high > position.highest_price:
             position.highest_price = effective_high
             candidate_stop = effective_high * (1.0 - position.trail_pct / 100.0)
             if candidate_stop > position.trailing_stop_price:
