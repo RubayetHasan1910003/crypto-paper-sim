@@ -71,6 +71,8 @@ jobs:
             -f supabase/migrations/013_pullback_book.sql \
             -f supabase/migrations/014_news.sql \
             -f supabase/migrations/014_news.sql \
+            -f supabase/migrations/015_trend_and_control.sql \
+            -f supabase/migrations/015_trend_and_control.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/news_test.sql \
             -f tests/sql/epoch_start_test.sql \

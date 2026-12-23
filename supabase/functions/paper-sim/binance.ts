@@ -22,11 +22,16 @@ interface Book {
   noun: string;
   candidates: () => Promise<string[]>;
   evaluate: (sym: string, candles: Candle[], q: BookQuote, nowMs: number) => EntrySignal | null;
+  /** Candles the rule looks at. */
+  interval: Interval;
+  bars: number;
 }
 
 export const BINANCE_KEY = "binance_momentum_15m";
 export const STOCKS_KEY = "bstocks_momentum_15m";
 export const PULLBACK_KEY = "pullback_15m";
+export const TREND_KEY = "trend_daily";
+export const RANDOM_KEY = "random_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -37,6 +42,10 @@ export const BINANCE_CFG: EngineConfig = {
 };
 /** Tokenized stocks trade far less, so filling an order is assumed to cost three times as much. */
 export const STOCKS_CFG: EngineConfig = { ...BINANCE_CFG, slippageBps: 15.0 };
+
+type Interval = "1m" | "15m" | "1d";
+/** Days to weeks instead of hours. The time limit only stops a trade from being held for ever. */
+export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24 };
 
 const MINUTE_MS = 60_000;
 const BAR_MS = 15 * MINUTE_MS;
@@ -59,7 +68,7 @@ async function binanceGet(path: string): Promise<unknown> {
   throw lastErr;
 }
 
-async function fetchKlines(symbol: string, interval: "1m" | "15m", limit: number, startMs?: number): Promise<Candle[]> {
+async function fetchKlines(symbol: string, interval: Interval, limit: number, startMs?: number): Promise<Candle[]> {
   const start = startMs === undefined ? "" : `&startTime=${startMs}`;
   const raw = (await binanceGet(`klines?symbol=${symbol}&interval=${interval}&limit=${limit}${start}`)) as unknown[][];
   return raw.map((r) => ({
@@ -223,6 +232,94 @@ export function evaluatePullback(sym: string, candles: Candle[], q: BookQuote, n
   };
 }
 
+const DAY_MS = 24 * 60 * MINUTE_MS;
+/** Daily candles close at 00:00 UTC. Only then is there anything new to look for. */
+const TREND_WINDOW_MS = 2 * 60 * MINUTE_MS;
+const TREND_LOOKBACK = 20;
+
+/**
+ * Buys a daily close above the highest price of the 20 days before it, and trails far behind: three daily
+ * ATRs, between 8% and 25%. Standard textbook numbers, fixed on 2026-12-23 without testing alternatives.
+ */
+export function evaluateTrend(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  if (q.spreadBps > 25.0) return null;
+  const closed = candles.filter((c) => c.closeTimeMs < nowMs);
+  if (closed.length < 60) return null;
+  const sigBar = closed[closed.length - 1];
+  if (nowMs - sigBar.closeTimeMs > TREND_WINDOW_MS) return null;
+
+  const priorHigh = Math.max(...closed.slice(-1 - TREND_LOOKBACK, -1).map((c) => c.high));
+  const atr14 = atrWilder(closed, 14);
+  if (!atr14 || sigBar.close <= priorHigh) return null;
+  const chasePct = ((q.askPrice - sigBar.close) / sigBar.close) * 100.0;
+  if (chasePct > 3.0 || chasePct < -3.0) return null;
+
+  const atrPct = (atr14 / q.askPrice) * 100.0;
+  const trailPct = round4(Math.min(25.0, Math.max(8.0, atrPct * 3)));
+  const aboveAtr = (sigBar.close - priorHigh) / atr14;
+  return {
+    symbol: sym,
+    market: "binance_spot",
+    signalKey: `${sym}:${sigBar.openTimeMs}`,
+    trailPct,
+    takeProfitPct: null,
+    reason: `daily close above the 20-day high by ${aboveAtr.toFixed(2)} ATR | trail ${trailPct.toFixed(2)}%`,
+    score: round4(aboveAtr),
+    meta: {
+      prior_20_high: priorHigh,
+      above_atr: round4(aboveAtr),
+      atr_pct: round4(atrPct),
+      spread_bps: round4(q.spreadBps),
+      signal_age_sec: Math.round((nowMs - sigBar.closeTimeMs) / 1000),
+    },
+  };
+}
+
+/** One candle in 128, about 30 a day over 40 coins, which is how often the breakout rule fires. */
+const RANDOM_ONE_IN = 128;
+
+/** FNV-1a: the same candle always gives the same draw, so a run can be checked afterwards. */
+function draw(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  // Mix the bits: raw FNV is uneven for texts that differ only in the last characters.
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * The control group: buys by lottery, ignoring the chart, with the exits of the breakout book. A rule that
+ * cannot beat this has no skill in choosing.
+ */
+export function evaluateRandom(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  if (q.spreadBps > 25.0) return null;
+  const closed = candles.filter((c) => c.closeTimeMs < nowMs);
+  if (closed.length < MIN_CLOSED_BARS) return null;
+  const sigBar = closed[closed.length - 1];
+  if (nowMs - sigBar.closeTimeMs > BAR_MS) return null;
+  const signalKey = `${sym}:${sigBar.openTimeMs}`;
+  const number = draw(signalKey);
+  const atr14 = atrWilder(closed, 14);
+  if (number % RANDOM_ONE_IN !== 0 || !atr14) return null;
+
+  const atrPct = (atr14 / q.askPrice) * 100.0;
+  const trailPct = round4(Math.min(6.0, Math.max(1.8, atrPct * 2.2)));
+  return {
+    symbol: sym,
+    market: "binance_spot",
+    signalKey,
+    trailPct,
+    takeProfitPct: null,
+    reason: `lottery pick | trail ${trailPct.toFixed(2)}%`,
+    score: number,
+    meta: {
+      atr_pct: round4(atrPct),
+      spread_bps: round4(q.spreadBps),
+      signal_age_sec: Math.round((nowMs - sigBar.closeTimeMs) / 1000),
+    },
+  };
+}
+
 async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>> {
   const quotes = new Map<string, BookQuote>();
   for (const b of (await binanceGet("ticker/bookTicker")) as Array<Record<string, unknown>>) {
@@ -243,15 +340,29 @@ const COINS: Book = {
   noun: "coins",
   candidates: async () => selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>),
   evaluate: evaluateBreakout,
+  interval: "15m",
+  bars: KLINE_LIMIT,
 };
 /** The same coins, costs and exits as COINS, so the two entry rules can be compared. */
 const PULLBACK: Book = { ...COINS, key: PULLBACK_KEY, evaluate: evaluatePullback };
+const RANDOM: Book = { ...COINS, key: RANDOM_KEY, evaluate: evaluateRandom };
+const TREND: Book = {
+  key: TREND_KEY,
+  cfg: TREND_CFG,
+  noun: "coins",
+  candidates: () => (Date.now() % DAY_MS <= TREND_WINDOW_MS ? COINS.candidates() : Promise.resolve([])),
+  evaluate: evaluateTrend,
+  interval: "1d",
+  bars: 200,
+};
 const STOCKS: Book = {
   key: STOCKS_KEY,
   cfg: STOCKS_CFG,
   noun: "stocks",
   candidates: () => Promise.resolve([...STOCK_SYMBOLS]),
   evaluate: evaluateBreakout,
+  interval: "15m",
+  bars: KLINE_LIMIT,
 };
 
 async function decide(book: Book, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
@@ -297,7 +408,7 @@ async function decide(book: Book, db: SupabaseDb, { portfolio }: Lease): Promise
     const targets = candidates.filter((s) => !openSyms.has(s) && quotes.has(s));
     for (let i = 0; i < targets.length; i += 6) {
       const batch = targets.slice(i, i + 6);
-      const loaded = await Promise.allSettled(batch.map((sym) => fetchKlines(sym, "15m", KLINE_LIMIT)));
+      const loaded = await Promise.allSettled(batch.map((sym) => fetchKlines(sym, book.interval, book.bars)));
       loaded.forEach((res, j) => {
         if (res.status === "rejected") {
           scanFailures += 1;
@@ -346,3 +457,7 @@ export const runStocksMomentum = (db: SupabaseDb): Promise<string> =>
   runCycle(db, STOCKS_KEY, (lease) => decide(STOCKS, db, lease));
 export const runPullback = (db: SupabaseDb): Promise<string> =>
   runCycle(db, PULLBACK_KEY, (lease) => decide(PULLBACK, db, lease));
+export const runTrend = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, TREND_KEY, (lease) => decide(TREND, db, lease));
+export const runRandom = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, RANDOM_KEY, (lease) => decide(RANDOM, db, lease));

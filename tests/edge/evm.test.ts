@@ -72,7 +72,7 @@ test("a cluster is copied and the exit follows the whale, whatever case addresse
   assert.ok([...db.whales.keys()].every((w) => w === low(w)));
 
   clock.now += 6 * MIN;
-  trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now - MIN, usd: 1000 }];
+  trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now - MIN, usd: 1500 }];
   await runEthWhaleCopy(db.asDb(), true);
   assert.match(db.positions[0].exit_reason!, /^whale_exit/);
   assert.ok(Math.abs(db.positions[0].exit_fee_usd / (db.positions[0].quantity * db.positions[0].exit_price!) - 0.007) < 1e-6);
@@ -140,7 +140,7 @@ test("between turns an open trade is still watched, with one GeckoTerminal call 
   assert.equal(calls.filter((c) => c.includes("geckoterminal")).length, 1);
   assert.match(db.commits[1].run.summary, /^Checked open trades only \(Ethereum\)/);
 
-  trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now + MIN, usd: 1000 }];
+  trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now + MIN, usd: 1500 }];
   clock.now += 3 * MIN;
   await runEthWhaleCopy(db.asDb(), false);
   assert.match(db.positions[0].exit_reason!, /^whale_exit/);

@@ -32,7 +32,10 @@ const GECKO_WAITS_MS = [5000, 10_000, 15_000];
 /** Shared by all waits of a run, so it still ends within pg_net's 55-second limit. */
 const GECKO_BUDGET_MS = 35_000;
 const RUG_LIQUIDITY_USD = 10_000;
-const WHALE_EXIT_USD = 500;
+/** A copied whale counts as leaving once it has sold this share of what it bought in the signal. */
+const WHALE_EXIT_SHARE = 0.5;
+/** Trades opened before that rule did not store what the whales bought; they keep the old dollar limit. */
+const LEGACY_WHALE_EXIT_USD = 500;
 /** Every pool is read with the same floor, so a whale's smaller sells are never invisible. */
 const MIN_TRACKED_SWAP_USD = 500;
 const MIN_SIGNAL_SWAP_USD = 1000;
@@ -244,18 +247,36 @@ async function fetchPoolSwaps(chain: Chain, pool: string, mint: string, minUsd: 
   return swaps;
 }
 
-/** Sells after `nowMs`, when the price was read, wait for the next run: filling them now would use a price from before the sale. */
+/**
+ * Sells after `nowMs`, when the price was read, wait for the next run: filling them now would use a price
+ * from before the sale. Sales are added up in the trade itself, because the feed forgets old ones.
+ */
 export function findWhaleSeller(pos: Position, swaps: DexSwap[], nowMs: number): string | null {
-  const tracked = new Set((pos.signal_meta.copied_whales as string[] | undefined) ?? []);
-  const openedMs = Date.parse(pos.opened_at);
-  const sold = new Map<string, number>();
-  for (const s of swaps) {
-    if (s.side !== "sell" || !tracked.has(s.walletAddress) || s.timestampMs <= openedMs || s.timestampMs > nowMs) continue;
-    const usd = (sold.get(s.walletAddress) ?? 0) + s.volumeUsd;
-    if (usd >= WHALE_EXIT_USD) return `${s.walletAddress.slice(0, 6)}..($${Math.round(usd)})`;
-    sold.set(s.walletAddress, usd);
+  const meta = pos.signal_meta;
+  const bought = meta.copied_buys as Record<string, number> | undefined;
+  const tracked = new Set((meta.copied_whales as string[] | undefined) ?? []);
+  const seenUntil = Number(meta.whale_sold_until ?? Date.parse(pos.opened_at));
+  const sales = swaps.filter((s) =>
+    s.side === "sell" && tracked.has(s.walletAddress) && s.timestampMs > seenUntil && s.timestampMs <= nowMs
+  );
+
+  if (!bought) {
+    const usd = new Map<string, number>();
+    for (const s of sales) {
+      usd.set(s.walletAddress, (usd.get(s.walletAddress) ?? 0) + s.volumeUsd);
+      if (usd.get(s.walletAddress)! >= LEGACY_WHALE_EXIT_USD) {
+        return `${s.walletAddress.slice(0, 6)}..($${Math.round(usd.get(s.walletAddress)!)})`;
+      }
+    }
+    return null;
   }
-  return null;
+
+  if (!sales.length) return null;
+  const sold: Record<string, number> = { ...(meta.whale_sold as Record<string, number> | undefined) };
+  for (const s of sales) sold[s.walletAddress] = (sold[s.walletAddress] ?? 0) + s.tokenAmount;
+  pos.signal_meta = { ...meta, whale_sold: sold, whale_sold_until: Math.max(...sales.map((s) => s.timestampMs)) };
+  const leaver = Object.keys(sold).find((wallet) => bought[wallet] > 0 && sold[wallet] >= bought[wallet] * WHALE_EXIT_SHARE);
+  return leaver ? `${leaver.slice(0, 6)}..(${Math.round((sold[leaver] / bought[leaver]) * 100)}%)` : null;
 }
 
 /** Only buys made after `ignoreBeforeMs` (our last exit from this token) can justify a new entry. */
@@ -328,6 +349,10 @@ export function evaluateWhaleEntry(
       liquidity_usd: round4(liq),
       whale_cluster_buy_usd: round4(clusterUsd),
       copied_whales: conviction.slice(0, 5).map((c) => c.wallet),
+      /** Tokens each of them bought in the signal, to recognise when they leave. */
+      copied_buys: Object.fromEntries(
+        conviction.slice(0, 5).map((c) => [c.wallet, c.list.reduce((a, s) => a + s.tokenAmount, 0)]),
+      ),
       top_whale_trust_score: round4(conviction[0].trust),
       signal_age_sec: Math.round((nowMs - latest.timestampMs) / 1000),
       price_vs_whale_pct: round4((snap.priceUsd / whalePrice - 1) * 100),

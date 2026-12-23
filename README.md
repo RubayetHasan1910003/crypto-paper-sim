@@ -4,7 +4,7 @@ Paper trading only: no real orders, no wallets, no exchange keys, no futures. It
 
 ## Strategies
 
-Seven separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
+Nine separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
 
 **Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
 
@@ -13,7 +13,11 @@ Seven separate $500 books, so each result can be read on its own. Each risks at 
 
 **Pullback** (`binance.ts`): `pullback_15m` scans the same 40 coins with the same costs and exits, but buys the first green 15m candle after a dip in an uptrend: EMA25 above EMA99, a fall of at least 1.5 ATR from the 5-hour high down to EMA25 without breaking EMA99, then a green candle of at least half an ATR on 1.2x volume that is still below that high.
 
-**Whale copy** (`dex.ts`, per-chain settings in `chains.ts`): `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy`. Copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: spread, size-based price impact, `35 bps` slippage per side and the swap fee. Pools costing more than `3.5%` for a round trip are skipped.
+**Daily trend** (`binance.ts`): `trend_daily` looks once a day, just after 00:00 UTC, for a daily close above the highest price of the 20 days before it. It trails three daily ATRs behind (8% to 25%) and may hold for 60 days.
+
+**Control group** (`binance.ts`): `random_15m` buys the same 40 coins by lottery, about as often as the breakout rule fires, with the breakout book's costs and exits. It is a yardstick, not a strategy.
+
+**Whale copy** (`dex.ts`, per-chain settings in `chains.ts`): `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy`. Copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale has sold half of what it bought in the signal, or after 24h. Costs: spread, size-based price impact, `35 bps` slippage per side and the swap fee. Pools costing more than `3.5%` for a round trip are skipped.
 
 - Solana fees: PumpSwap's official market-cap tiers (custom pairs `0.30%`), Raydium `0.25%`, other DEXes assumed `0.30%`.
 - BNB Chain, Base and Ethereum fees: read from the pool name, else `0.30%` for v2 pools and `1%` for unknown ones, plus an assumed network fee ($0.05, $0.05 and $0.30 per swap). Before buying, GoPlus must confirm that the token can be sold and takes at most `1%` per transfer.
@@ -61,12 +65,13 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 014 (005 was withdrawn), and the bot function from commit `02d452b`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 014 again is harmless, but do not rerun 004 to 013 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 015 (005 was withdrawn), and the bot function from commit `BOTSHA`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 015 again is harmless, but do not rerun 004 to 014 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
 select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
+select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m'])$$);
 select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
 select cron.schedule('paper-sim-bnb', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
 select cron.schedule('paper-sim-base', '2-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);

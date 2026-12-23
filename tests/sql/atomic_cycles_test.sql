@@ -50,6 +50,20 @@ begin
 
   tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
   assert tok is not null, 'a failed run frees the lease';
+  -- What a whale has sold so far is kept with the open trade, and older versions that do not send it erase nothing.
+  perform public.sim_commit_cycle(k, tok, jsonb_build_object(
+    'updates', jsonb_build_array(jsonb_build_object('id', pos_id, 'status', 'open', 'highest_price', 2e-10, 'trailing_stop_price', 1.9e-10,
+      'exit_fee_usd', 0, 'last_checked_at', now(), 'signal_meta', '{"whale_sold":{"w":5}}'::jsonb)),
+    'portfolio', '{"cash_usd":425,"realized_pnl_usd":0,"total_fees_usd":0.075,"wins_count":0,"losses_count":0}'::jsonb,
+    'run', '{"scanned_count":1,"opened_count":0,"closed_count":0,"equity_usd":450,"summary":"s"}'::jsonb));
+  tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
+  perform public.sim_commit_cycle(k, tok, jsonb_build_object(
+    'updates', jsonb_build_array(jsonb_build_object('id', pos_id, 'status', 'open', 'highest_price', 2e-10, 'trailing_stop_price', 1.9e-10,
+      'exit_fee_usd', 0, 'last_checked_at', now())),
+    'portfolio', '{"cash_usd":425,"realized_pnl_usd":0,"total_fees_usd":0.075,"wins_count":0,"losses_count":0}'::jsonb,
+    'run', '{"scanned_count":1,"opened_count":0,"closed_count":0,"equity_usd":450,"summary":"s"}'::jsonb));
+  assert (select signal_meta = '{"whale_sold":{"w":5}}' from public.sim_positions where id = pos_id), 'sales survive between runs';
+  tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
   -- Profit that disagrees with the fill is refused, even though cash was adjusted to match it.
   failed := false;
   begin
@@ -76,7 +90,7 @@ begin
       'exit_reason', 'trailing_stop', 'closed_at', now(), 'last_checked_at', now())),
     'portfolio', '{"cash_usd":505,"realized_pnl_usd":5,"total_fees_usd":0.175,"wins_count":1,"losses_count":0}'::jsonb,
     'run', '{"scanned_count":1,"opened_count":0,"closed_count":1,"equity_usd":505,"summary":"s"}'::jsonb));
-  assert (select count(*) = 1 and bool_and(runs_count = 2 and low_equity_usd = 450 and close_equity_usd = 505 and btc_close_usd = 90000)
+  assert (select count(*) = 1 and bool_and(runs_count = 4 and low_equity_usd = 450 and close_equity_usd = 505 and btc_close_usd = 90000)
     from public.sim_equity_daily), 'daily equity rolled up';
 
   -- The same signal may not be bought twice, even after the first trade closed.

@@ -92,7 +92,7 @@ test("whale exits are watched in the pool the whales traded, and old buys cannot
     path.includes("POOL_TREND")
       ? [
         trade("A", "buy", T0 - 5 * MIN, 2500), trade("B", "buy", T0 - 4 * MIN, 2500), trade("C", "buy", T0 - 3 * MIN, 2500),
-        ...(sold ? [trade("A", "sell", T0 + MIN, 1000)] : []),
+        ...(sold ? [trade("A", "sell", T0 + MIN, 1500)] : []),
       ]
       : [];
   await runSolanaWhaleCopy(db.asDb(), true);
@@ -288,4 +288,31 @@ test("costs: PumpSwap tiers, dearer thin pools, and entries refused when costs a
   trades = () => [trade("A", "buy", T0 - 5 * MIN, 2500), trade("B", "buy", T0 - 4 * MIN, 2500)];
   await runSolanaWhaleCopy(db.asDb(), true);
   assert.equal(db.positions.length, 0);
+});
+
+test("a whale trimming its position is not an exit; selling half of it, even in slices the feed forgets, is", async () => {
+  const buys = [trade("A", "buy", T0 - 5 * MIN, 2500), trade("B", "buy", T0 - 4 * MIN, 2500)];
+  trades = () => buys;
+  await runSolanaWhaleCopy(db.asDb(), true);
+  assert.equal(db.positions.length, 1);
+
+  // $900 of $2,500: over the old $500 limit, but only a trim.
+  trades = () => [trade("A", "sell", T0 + MIN, 900)];
+  clock.now += 3 * MIN;
+  await runSolanaWhaleCopy(db.asDb(), false);
+  await runSolanaWhaleCopy(db.asDb(), false);
+  assert.equal(db.positions[0].status, "open");
+
+  // A stranger's sale and another whale's trim do not add up to an exit either.
+  trades = () => [trade("Z", "sell", clock.now - MIN, 9000), trade("B", "sell", clock.now - MIN, 900)];
+  clock.now += 3 * MIN;
+  await runSolanaWhaleCopy(db.asDb(), false);
+  assert.equal(db.positions[0].status, "open");
+
+  // The first sale has scrolled out of the feed; together they are 60%.
+  trades = () => [trade("A", "sell", clock.now - MIN + 1, 600)];
+  clock.now += 3 * MIN;
+  await runSolanaWhaleCopy(db.asDb(), false);
+  assert.match(db.positions[0].exit_reason!, /^whale_exit\(A\.\.\(60%\)\)/);
+  assert.ok(db.cashGap() < 1e-4);
 });

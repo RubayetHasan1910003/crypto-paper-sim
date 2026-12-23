@@ -3,12 +3,18 @@ import { beforeEach, test } from "node:test";
 import {
   BINANCE_KEY,
   evaluatePullback,
+  evaluateRandom,
+  evaluateTrend,
   PULLBACK_KEY,
   runBinanceMomentum,
   runPullback,
+  runRandom,
+  runTrend,
   runStocksMomentum,
   selectCandidates,
+  RANDOM_KEY,
   STOCKS_KEY,
+  TREND_KEY,
 } from "../../supabase/functions/paper-sim/binance.ts";
 import { CRYPTO_BASES } from "../../supabase/functions/paper-sim/universe.ts";
 import { clock, FakeDb, mockApi, T0 } from "./helpers.ts";
@@ -230,5 +236,62 @@ test("pullback: trades in its own book, once per candle", async () => {
   await runPullback(db.asDb());
   assert.deepEqual(db.positions.map((p) => [p.symbol, p.strategy_key]), [["SOLUSDT", PULLBACK_KEY]]);
   assert.match(db.positions[0].entry_reason, /pullback/);
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+const DAY = 86_400_000;
+const daily = (lastClose: number, count = 100) => {
+  const today = Math.floor(clock.now / DAY) * DAY;
+  return Array.from({ length: count + 1 }, (_, i): Kline => {
+    const c = i === count - 1 ? lastClose : 100;
+    return k(today - (count - i) * DAY, DAY, 100, Math.max(c, 103), 97, c);
+  });
+};
+const asCandles = (rows: Kline[]) =>
+  rows.map((x) => ({ openTimeMs: x[0], open: x[1], high: x[2], low: x[3], close: x[4], volume: x[5], closeTimeMs: x[6], quoteVolume: x[7] }));
+const at = (p: number) => ({ symbol: "X", bidPrice: p, askPrice: p * 1.0002, spreadBps: 2 });
+
+test("trend: buys a fresh daily close above the 20-day high, with a wide stop", () => {
+  clock.now = Math.floor(T0 / DAY) * DAY + 5 * MIN;
+  const sig = evaluateTrend("X", asCandles(daily(106)), at(106), clock.now);
+  assert.ok(sig);
+  assert.ok(sig.trailPct >= 8 && sig.trailPct <= 25);
+  assert.equal(evaluateTrend("X", asCandles(daily(102)), at(102), clock.now), null, "below the high");
+  assert.equal(evaluateTrend("X", asCandles(daily(106)), at(112), clock.now), null, "already ran away");
+  assert.equal(evaluateTrend("X", asCandles(daily(106, 40)), at(106), clock.now), null, "too little history");
+  clock.now += 3 * 60 * MIN;
+  assert.equal(evaluateTrend("X", asCandles(daily(106)), at(106), clock.now), null, "stale signal");
+});
+
+test("trend: scans only after the daily close, and holds for longer than the other books", async () => {
+  db = new FakeDb(TREND_KEY);
+  clock.now = Math.floor(T0 / DAY) * DAY + 5 * MIN;
+  bars = (s) => daily(s === "SOLUSDT" ? 106 : 100);
+  bids = { BTCUSDT: 100, SOLUSDT: 106 };
+  await runTrend(db.asDb());
+  assert.deepEqual(db.positions.map((p) => p.symbol), ["SOLUSDT"]);
+  clock.now += 40 * 60 * MIN;
+  await runTrend(db.asDb());
+  assert.equal(db.positions[0].status, "open", "the 36-hour limit of the fast books does not apply");
+  assert.equal(db.commits[1].run.scanned_count, 0);
+});
+
+test("random: draws about one candle in 128, the same way every time, whatever the chart looks like", async () => {
+  const flat = asCandles(flatBars("", 500));
+  let hits = 0;
+  for (let i = 0; i < 20_000; i++) {
+    const sig = evaluateRandom(`C${i}USDT`, flat, at(100), clock.now);
+    if (sig) hits++;
+    if (i < 300) assert.deepEqual(evaluateRandom(`C${i}USDT`, flat, at(100), clock.now), sig);
+  }
+  assert.ok(hits > 110 && hits < 210, `${hits} hits`);
+
+  db = new FakeDb(RANDOM_KEY);
+  bids = Object.fromEntries([...CRYPTO_BASES].map((b) => [`${b}USDT`, 100]));
+  for (let i = 0; i < 40 && !db.positions.length; i++) {
+    await runRandom(db.asDb());
+    clock.now += BAR;
+  }
+  assert.match(db.positions[0].entry_reason, /^lottery pick/);
   assert.ok(db.cashGap() < 1e-4);
 });
