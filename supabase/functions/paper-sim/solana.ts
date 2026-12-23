@@ -27,6 +27,10 @@ export const SOLANA_CFG: EngineConfig = {
 
 const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana";
 const GECKO_PACE_MS = 1700;
+/** GeckoTerminal throttles in bursts and sends no useful Retry-After. */
+const GECKO_WAITS_MS = [5000, 10_000, 15_000];
+/** Shared by all waits of a run, so it still ends within pg_net's 55-second limit. */
+const GECKO_BUDGET_MS = 35_000;
 const RUG_LIQUIDITY_USD = 10_000;
 const WHALE_EXIT_USD = 500;
 /** Every pool is read with the same floor, so a whale's smaller sells are never invisible. */
@@ -164,8 +168,11 @@ interface TrendingPool {
   name: string;
 }
 
-async function fetchTrendingPools(): Promise<TrendingPool[]> {
-  const payload = obj(await fetchJsonRetry(`${GECKO}/trending_pools?page=1`));
+const geckoGet = (path: string, deadlineMs: number): Promise<unknown> =>
+  fetchJsonRetry(`${GECKO}/${path}`, GECKO_WAITS_MS, deadlineMs);
+
+async function fetchTrendingPools(deadlineMs: number): Promise<TrendingPool[]> {
+  const payload = obj(await geckoGet("trending_pools?page=1", deadlineMs));
   const pools: TrendingPool[] = [];
   for (const item of (payload.data as Row[] | null) ?? []) {
     const attrs = obj(item.attributes);
@@ -184,11 +191,15 @@ async function fetchTrendingPools(): Promise<TrendingPool[]> {
 }
 
 /** Second opinion on price and liquidity before believing a rug or a gap. */
-async function fetchPoolState(pool: string, mint: string): Promise<{ priceUsd: number; liquidityUsd: number } | null> {
+async function fetchPoolState(
+  pool: string,
+  mint: string,
+  deadlineMs: number,
+): Promise<{ priceUsd: number; liquidityUsd: number } | null> {
   if (!pool) return null;
   try {
     await sleep(GECKO_PACE_MS);
-    const data = obj(obj(await fetchJsonRetry(`${GECKO}/pools/${pool}`)).data);
+    const data = obj(obj(await geckoGet(`pools/${pool}`, deadlineMs)).data);
     const attrs = obj(data.attributes);
     const baseId = String(obj(obj(obj(data.relationships).base_token).data).id ?? "");
     const priceUsd = Number(baseId === `solana_${mint}` ? attrs.base_token_price_usd : attrs.quote_token_price_usd);
@@ -199,9 +210,9 @@ async function fetchPoolState(pool: string, mint: string): Promise<{ priceUsd: n
   }
 }
 
-async function fetchPoolSwaps(pool: string, mint: string, minUsd: number): Promise<SolanaSwap[]> {
+async function fetchPoolSwaps(pool: string, mint: string, minUsd: number, deadlineMs: number): Promise<SolanaSwap[]> {
   await sleep(GECKO_PACE_MS);
-  const data = obj(await fetchJsonRetry(`${GECKO}/pools/${pool}/trades?trade_volume_in_usd_greater_than=${minUsd}`));
+  const data = obj(await geckoGet(`pools/${pool}/trades?trade_volume_in_usd_greater_than=${minUsd}`, deadlineMs));
   const swaps: SolanaSwap[] = [];
   for (const row of (data.data as Row[] | null) ?? []) {
     const a = obj(row.attributes);
@@ -228,12 +239,13 @@ async function fetchPoolSwaps(pool: string, mint: string, minUsd: number): Promi
   return swaps;
 }
 
-export function findWhaleSeller(pos: Position, swaps: SolanaSwap[]): string | null {
+/** Sells after `nowMs`, when the price was read, wait for the next run: filling them now would use a price from before the sale. */
+export function findWhaleSeller(pos: Position, swaps: SolanaSwap[], nowMs: number): string | null {
   const tracked = new Set((pos.signal_meta.copied_whales as string[] | undefined) ?? []);
   const openedMs = Date.parse(pos.opened_at);
   const sold = new Map<string, number>();
   for (const s of swaps) {
-    if (s.side !== "sell" || !tracked.has(s.walletAddress) || s.timestampMs <= openedMs) continue;
+    if (s.side !== "sell" || !tracked.has(s.walletAddress) || s.timestampMs <= openedMs || s.timestampMs > nowMs) continue;
     const usd = (sold.get(s.walletAddress) ?? 0) + s.volumeUsd;
     if (usd >= WHALE_EXIT_USD) return `${s.walletAddress.slice(0, 6)}..($${Math.round(usd)})`;
     sold.set(s.walletAddress, usd);
@@ -318,6 +330,7 @@ export function evaluateWhaleEntry(
 
 async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
   const nowMs = Date.now();
+  const geckoDeadline = nowMs + GECKO_BUDGET_MS;
   const notes: string[] = [];
   const attempt = async <T>(label: string, fallback: T, fn: () => Promise<T>): Promise<T> => {
     try {
@@ -330,7 +343,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
 
   // Losing the discovery feed must not stop the exit checks below.
   const openPositions = await db.listOpenPositions(SOLANA_KEY);
-  const trending = await attempt("trending feed", [] as TrendingPool[], fetchTrendingPools);
+  const trending = await attempt("trending feed", [] as TrendingPool[], () => fetchTrendingPools(geckoDeadline));
   const lotsToMark = await db.getLotsToMark(200);
   const markMints = [...new Set(lotsToMark.map((l) => l.token_mint))].slice(0, 25);
   const mintOf = (p: Position) => String(p.signal_meta.token_mint ?? "");
@@ -352,7 +365,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     let liq = snap?.liquidityUsd ?? null;
     if (!snap || liq === null || liq < RUG_LIQUIDITY_USD) {
       const pricePool = String(pos.signal_meta.price_pool_address ?? snap?.poolAddress ?? pool);
-      const second = await fetchPoolState(pricePool, mint);
+      const second = await fetchPoolState(pricePool, mint, geckoDeadline);
       // One pool running dry is only a rug when DexScreener has answered. During its outage the
       // liquidity may simply sit in another pool, so treat that as "unknown" and look again next run.
       if (second && (second.liquidityUsd >= RUG_LIQUIDITY_USD || answered.has(mint))) {
@@ -374,10 +387,10 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
         closed = true;
       } else {
         if (pool && !swapsByPool.has(pool)) {
-          const swaps = await attempt(`whale watch ${pos.symbol}`, null, () => fetchPoolSwaps(pool, mint, MIN_TRACKED_SWAP_USD));
+          const swaps = await attempt(`whale watch ${pos.symbol}`, null, () => fetchPoolSwaps(pool, mint, MIN_TRACKED_SWAP_USD, geckoDeadline));
           if (swaps) swapsByPool.set(pool, swaps);
         }
-        const seller = findWhaleSeller(pos, swapsByPool.get(pool) ?? []);
+        const seller = findWhaleSeller(pos, swapsByPool.get(pool) ?? [], nowMs);
         if (seller) {
           closePosition(feeRate, portfolio, pos, fill, `whale_exit(${seller})`, nowMs);
           closed = true;
@@ -394,7 +407,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   const inspected: TrendingPool[] = [];
   for (const p of trending.filter((t) => snapshots.has(t.tokenMint) && passesSafety(snapshots.get(t.tokenMint)!)).slice(0, 4)) {
     if (!swapsByPool.has(p.poolAddress)) {
-      const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(p.poolAddress, p.tokenMint, MIN_TRACKED_SWAP_USD));
+      const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(p.poolAddress, p.tokenMint, MIN_TRACKED_SWAP_USD, geckoDeadline));
       if (!swaps) break;
       swapsByPool.set(p.poolAddress, swaps);
     }

@@ -64,6 +64,7 @@ jobs:
             -f supabase/migrations/007_dashboard.sql \
             -f supabase/migrations/008_keep_history.sql \
             -f supabase/migrations/009_dashboard_tables.sql \
+            -f supabase/migrations/010_epoch_gate.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/epoch_start_test.sql \
             -f tests/sql/atomic_cycles_test.sql

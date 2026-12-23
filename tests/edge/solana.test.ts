@@ -108,6 +108,44 @@ test("whale exits are watched in the pool the whales traded, and old buys cannot
   assert.ok(db.cashGap() < 1e-4);
 });
 
+test("throttling is waited out, but only within the time budget", async () => {
+  trades = () => [trade("A", "buy", T0 - 5 * MIN, 2500), trade("B", "buy", T0 - 4 * MIN, 2500)];
+  const inner = globalThis.fetch;
+  const timer = globalThis.setTimeout;
+  let blocked = 3;
+  let waited = 0;
+  // Waiting now advances the clock, so the deadline is really exercised.
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    waited += ms;
+    clock.now += ms;
+    return setImmediate(fn);
+  }) as unknown as typeof setTimeout;
+  globalThis.fetch = ((u: string) =>
+    String(u).includes("/trades") && blocked-- > 0
+      ? Promise.resolve(new Response("", { status: 429 }))
+      : inner(u)) as typeof fetch;
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.positions.length, 1);
+
+  db = new FakeDb(SOLANA_KEY);
+  blocked = Infinity;
+  waited = 0;
+  await runSolanaWhaleCopy(db.asDb());
+  globalThis.setTimeout = timer;
+  assert.ok(waited <= 35_000, `waited ${waited} ms`);
+  assert.match(db.commits[0].run.summary, /WARN trades/);
+});
+
+test("a whale sale after the price was read is acted on in the next run", async () => {
+  holdX();
+  trades = () => [trade("A", "sell", T0 + 20_000, 1000)];
+  await runSolanaWhaleCopy(db.asDb());
+  assert.equal(db.positions[0].status, "open");
+  clock.now += 3 * MIN;
+  await runSolanaWhaleCopy(db.asDb());
+  assert.match(db.positions[0].exit_reason!, /^whale_exit/);
+});
+
 test("a buy sold in four slices is one round trip, not four", async () => {
   for (let n = 0; n <= 4; n++) {
     trades = () => [

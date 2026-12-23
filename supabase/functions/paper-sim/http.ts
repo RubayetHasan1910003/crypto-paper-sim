@@ -23,14 +23,20 @@ export async function fetchJson(url: string, init?: RequestInit, timeoutMs = 100
   return text.trim() ? JSON.parse(text) : null;
 }
 
-/** One retry for throttling and server errors. Only for idempotent GETs. */
-export async function fetchJsonRetry(url: string, retryDelayMs = 2500): Promise<unknown> {
-  try {
-    return await fetchJson(url);
-  } catch (e) {
-    if (e instanceof HttpError && e.status !== 429 && e.status < 500) throw e;
-    await sleep(retryDelayMs);
-    return await fetchJson(url);
+/**
+ * Retries throttling and server errors, waiting as listed, but never starts a wait that would end
+ * after `deadlineMs`. Only for idempotent GETs.
+ */
+export async function fetchJsonRetry(url: string, waitsMs: number[] = [2500], deadlineMs = Infinity): Promise<unknown> {
+  for (let attempt = 0;; attempt++) {
+    try {
+      return await fetchJson(url);
+    } catch (e) {
+      const permanent = e instanceof HttpError && e.status !== 429 && e.status < 500;
+      const wait = waitsMs[attempt];
+      if (permanent || wait === undefined || Date.now() + wait > deadlineMs) throw e;
+      await sleep(wait);
+    }
   }
 }
 
