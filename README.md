@@ -18,7 +18,7 @@ Six separate $500 books, so each result can be read on its own. Each risks at mo
 
 ## How a run works
 
-`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs run every 3 minutes. GeckoTerminal, the source of all whale trades, limits calls per minute, so the four whale books check their open trades on every run but take turns looking for new ones (`isScanTurn`): each chain scans every 12 minutes. All four whale jobs start in the same minute, which keeps scans exactly 3 minutes apart; with only 1 minute between two scans the second one was throttled.
+`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs run every 3 minutes. GeckoTerminal, the source of all whale trades, limits calls per minute, so the four whale books check their open trades on every run but take turns looking for new ones (`isScanTurn`): each chain scans every 12 minutes. The jobs start in different minutes: when all four shared one, a scan throttled the whale watch of the others, which matters more.
 
 Each strategy then:
 
@@ -57,9 +57,9 @@ The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
 select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'bstocks_momentum_15m'])$$);
-select cron.schedule('paper-sim-solana', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
+select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
 select cron.schedule('paper-sim-bnb', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
-select cron.schedule('paper-sim-base', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
+select cron.schedule('paper-sim-base', '2-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
 select cron.schedule('paper-sim-eth', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
 ```
 
