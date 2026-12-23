@@ -6,3 +6,7 @@ verify_jwt = false
 # Checks its own view key (x-dashboard-key against Vault) and only ever reads.
 [functions.dashboard]
 verify_jwt = false
+
+# Authenticates pg_cron the same way as paper-sim.
+[functions.news]
+verify_jwt = false

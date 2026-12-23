@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: deno check supabase/functions/paper-sim/index.ts supabase/functions/dashboard/index.ts
+      - run: deno check supabase/functions/paper-sim/index.ts supabase/functions/dashboard/index.ts supabase/functions/news/index.ts
       - run: node --test tests/edge/*.test.ts
 
   database:
@@ -69,6 +69,9 @@ jobs:
             -f supabase/migrations/011_six_books.sql \
             -f supabase/migrations/012_scan_turns.sql \
             -f supabase/migrations/013_pullback_book.sql \
+            -f supabase/migrations/014_news.sql \
+            -f supabase/migrations/014_news.sql \
             -f tests/sql/dashboard_test.sql \
+            -f tests/sql/news_test.sql \
             -f tests/sql/epoch_start_test.sql \
             -f tests/sql/atomic_cycles_test.sql

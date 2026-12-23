@@ -447,6 +447,15 @@ const whaleKind = (w) => w.is_flagged_mev_or_wash ? tag("warn-dot", "Bot, ignore
   : tag("ink2", "Not enough history");
 const asTrade = (t) => ({ ...t, key: t.strategy_key.split("__")[0], spread_bps: t.signal_meta.spread_bps, liquidity_usd: t.signal_meta.liquidity_usd, has_impact: "price_pool_address" in t.signal_meta });
 const ON_CHAIN = [["solana", "Solana"], ["bnb", "BNB Chain"], ["base", "Base"], ["eth", "Ethereum"]];
+const lines = (n, show) => (n.marks?.length ? el("div", {}, ...n.marks.map((m) => el("div", {}, show(m)))) : "–");
+/** Price change between two moments of a news item, with Bitcoin's change beside it. */
+const moved = (m, a, b) => {
+  if (!m.checked.includes(a) || !m.checked.includes(b)) return "waiting";
+  const change = (x) => (m[`${x}_${a}`] > 0 && m[`${x}_${b}`] > 0 ? (m[`${x}_${b}`] / m[`${x}_${a}`] - 1) * 100 : null);
+  const own = change("price"), btcMove = change("btc");
+  if (own == null) return "no price";
+  return el("span", {}, el("span", { className: tone(own), textContent: pct(own) }), ...(btcMove == null || m.symbol === "BTC" ? [] : [el("span", { className: "sub", textContent: ` ${pct(btcMove)}` })]));
+};
 const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["stocks", "Stocks"], ...ON_CHAIN];
 
 // Column: [heading, render, sort key or null, class]
@@ -489,6 +498,20 @@ const VIEWS = {
       ["Tokens held", (l) => Number(l.open_tokens).toLocaleString("en-US", { maximumSignificantDigits: 5 }), null, "n"], ["Profit taken so far", (l) => gain(l.realized_pnl_usd), "realized_pnl_usd", "n"],
       ["First bought", (l) => date(l.opened_at), "opened_at"], ["Last trade", (l) => date(l.last_swap_at), "last_swap_at"], ["Price", (l) => (l.price_missing_since ? `Missing since ${date(l.price_missing_since)}` : l.last_marked_at ? `Checked ${date(l.last_marked_at)}` : "–")],
     ],
+  },
+  news: {
+    title: "News", help: "A diary to find out whether news is any use. The bot does not read it and never trades on it. Coins and types are found by matching words, so some are wrong.",
+    search: "Search headline or coin", filters: [["all", "All"], ["coins", "Names a coin"], ["listing", "New on Binance"], ["delisting", "Leaving Binance"], ["security", "Hacks"], ["legal", "Legal"]],
+    cols: [
+      ["Published", (n) => date(n.published_at), "published_at"], ["We saw it", (n) => `${duration(Math.max(0, (Date.parse(n.seen_at) - Date.parse(n.published_at)) / 1000))} later`, "seen_at"],
+      ["Source", (n) => n.source], ["Type", (n) => ({ listing: tag("ok-dot", "New on Binance"), delisting: tag("bad-dot", "Leaving Binance"), security: tag("bad-dot", "Hack or theft"), legal: tag("warn-dot", "Legal") }[n.kind] || "Other")],
+      ["Headline", (n) => (/^https:\/\//.test(n.url) ? link(n.url, n.title) : n.title), null, "text"], ["Coin", (n) => lines(n, (m) => COMPANIES[m.symbol] || m.symbol)],
+      ["Moved before we saw it", (n) => lines(n, (m) => moved(m, "published", "seen")), null, "n"], ["1 hour after", (n) => lines(n, (m) => moved(m, "seen", "1h")), null, "n"], ["24 hours after", (n) => lines(n, (m) => moved(m, "seen", "24h")), null, "n"],
+    ],
+    note: (res) => {
+      const bad = (res.sources || []).filter((x) => !x.last_ok_at || Date.now() - Date.parse(x.last_ok_at) > 36e5).map((x) => x.source);
+      return [res.mood ? `Market mood on ${res.mood.day}: ${res.mood.value} of 100, ${res.mood.label.toLowerCase()} (Fear & Greed Index).` : "", "Small grey numbers show what Bitcoin did in the same time.", bad.length ? `Not answering for over an hour: ${bad.join(", ")}.` : ""].filter(Boolean).join(" ");
+    },
   },
   runs: {
     title: "Bot log", help: "What the bot did each time it woke up, every 3 minutes. The four whale strategies take turns looking for new coins and only check open trades in between. “Problems” shows failed runs and warnings.",
@@ -553,7 +576,7 @@ function buildPanel() {
     const b = el("button", { type: "button", textContent: "Archived data", onclick: () => { change({ archive: !st.archive }); b.setAttribute("aria-pressed", String(st.archive)); } });
     b.setAttribute("aria-pressed", String(st.archive)); tools.append(b);
   }
-  $("panel").replaceChildren(el("h2", { textContent: v.title }), el("p", { className: "sub", textContent: v.help }), tools, chips, el("div", { className: "scroll" }, el("table", { className: "grid", id: "grid" })), el("div", { className: "pager", id: "pager" }));
+  $("panel").replaceChildren(el("h2", { textContent: v.title }), el("p", { className: "sub", textContent: v.help }), tools, chips, el("p", { className: "sub", id: "note" }), el("div", { className: "scroll" }, el("table", { className: "grid", id: "grid" })), el("div", { className: "pager", id: "pager" }));
   renderTable();
 }
 function renderTable() {
@@ -563,6 +586,7 @@ function renderTable() {
     b.setAttribute("aria-pressed", String(st.filter === k)); return b;
   }));
   if (!res) return $("grid").replaceChildren(el("tbody", {}, el("tr", {}, el("td", { textContent: st.failed ? "Could not load this table. Retrying every minute." : "Loading…" }))));
+  $("note").textContent = v.note ? v.note(res) : "";
   const heads = [...v.cols, ...(v.more ? [["", null]] : [])].map(([label, , key, cls]) => {
     const th = el("th", { className: cls === "n" ? "n" : "" });
     if (!key) { th.textContent = label; return th; }

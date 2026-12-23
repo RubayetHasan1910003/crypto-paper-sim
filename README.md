@@ -41,6 +41,14 @@ select vault.update_secret((select id from vault.secrets where name = 'paper_sim
   replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''));
 ```
 
+## News diary
+
+The `news` Edge Function runs every 5 minutes, separate from the bot. It stores headlines from Cointelegraph, Decrypt and Binance announcements, the coins they name, and the coin's and Bitcoin's price at publication, when we first saw it, and 1 and 24 hours after that (`014_news.sql`). **No trading code reads these tables.** Coins and types come from word matching without an AI model, so expect mistakes. Binance's announcement feed is undocumented and may stop working; `sim_news_sources` shows when each source last answered. Any trading rule based on this needs its own pre-registration and data collected after it.
+
+```sql
+select cron.schedule('paper-sim-news', '4-59/5 * * * *', 'select private.trigger_news_edge()');
+```
+
 ## Tests
 
 ```bash
@@ -53,7 +61,7 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 013 (005 was withdrawn), and the bot function from commit `02d452b`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 013 again is harmless, but do not rerun 004 to 012 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 014 (005 was withdrawn), and the bot function from commit `02d452b`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 014 again is harmless, but do not rerun 004 to 013 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 

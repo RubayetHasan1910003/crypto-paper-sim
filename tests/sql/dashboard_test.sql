@@ -1,4 +1,4 @@
--- Run after supabase_stub.sql, 001, 002, 004, 006, and 007 to 011 on a throwaway database.
+-- Run after supabase_stub.sql, 001, 002, 004, 006, and 007 to 014 on a throwaway database.
 do $$
 declare
   k text;
@@ -21,7 +21,7 @@ begin
   insert into public.sim_whale_wallets (wallet_address, trust_score) select 'wallet' || lpad(i::text, 3, '0'), i - 60 from generate_series(1, 120) i;
 
   -- Every view, filter and era must run, including hostile sort, filter and search text.
-  foreach v in array array['trades', 'runs', 'whales', 'holdings', 'days', 'accounts'] loop
+  foreach v in array array['trades', 'runs', 'whales', 'holdings', 'days', 'accounts', 'news'] loop
     foreach f in array array['all', 'binance', 'stocks', 'pullback', 'solana', 'bnb', 'base', 'eth', 'open', 'won', 'lost', 'traded', 'problems', 'proven', 'losing', 'bots', '1=1; drop table x'] loop
       foreach s in array array['', 'a''; drop table public.sim_runs; --'] loop
         assert public.sim_dashboard_table(k, v, false, 0, 'id; select 1', true, f, s) ? 'rows', v || ' ' || f;
