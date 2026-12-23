@@ -78,6 +78,9 @@ class Position:
     exit_reason: str | None = None
     signal_meta: dict[str, Any] = field(default_factory=dict)
     closed_at: datetime | None = None
+    # Prices up to this instant have already been applied to the stop.
+    last_checked_at: datetime | None = None
+    data_missing_since: datetime | None = None
 
     @property
     def total_cost_usd(self) -> float:

@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { BINANCE_KEY, runBinanceMomentum } from "../../supabase/functions/paper-sim/binance.ts";
+import { clock, FakeDb, mockApi, T0 } from "./helpers.ts";
+
+const MIN = 60_000;
+const BAR = 15 * MIN;
+type Kline = [number, number, number, number, number, number, number, number];
+const k = (t: number, step: number, o: number, h: number, l: number, c: number, q = 1e5): Kline =>
+  [t, o, h, l, c, 1000, t + step - 1, q];
+
+let db: FakeDb;
+let bids: Record<string, number>;
+let minutes: Kline[];
+let bars: (sym: string, limit: number) => Kline[] | number;
+
+const flatBars = (_: string, limit: number): Kline[] => {
+  const cur = Math.floor(clock.now / BAR) * BAR;
+  return Array.from({ length: limit }, (_, i) => k(cur - (limit - 1 - i) * BAR, BAR, 100, 100.1, 99.9, 100));
+};
+const breakoutBars = (_: string, limit: number): Kline[] => {
+  const cur = Math.floor(clock.now / BAR) * BAR;
+  const out: Kline[] = [];
+  let p = 80;
+  for (let i = 0; i < limit - 2; i++) {
+    const c = p + (i % 3 ? 0.05 : -0.04);
+    out.push(k(cur - (limit - 1 - i) * BAR, BAR, p, Math.max(p, c) + 0.12, Math.min(p, c) - 0.12, c));
+    p = c;
+  }
+  const c = p * 1.016;
+  out.push(k(cur - BAR, BAR, p, c * 1.001, p * 0.999, c, 3e5), k(cur, BAR, c, c * 1.002, c * 0.99, c));
+  return out;
+};
+
+beforeEach(() => {
+  db = new FakeDb(BINANCE_KEY);
+  clock.now = T0;
+  bids = { BTCUSDT: 100 };
+  minutes = [];
+  bars = flatBars;
+  mockApi((u) => {
+    if (u.pathname.endsWith("24hr")) return [];
+    if (u.pathname.endsWith("bookTicker")) {
+      return Object.entries(bids).map(([symbol, b]) => ({ symbol, bidPrice: b, askPrice: b * 1.0002 }));
+    }
+    if (u.searchParams.get("interval") === "1m") {
+      return minutes.filter((m) => m[0] >= Number(u.searchParams.get("startTime")));
+    }
+    return bars(u.searchParams.get("symbol")!, Number(u.searchParams.get("limit")));
+  });
+});
+
+test("a trade that only rises is never stopped by its own earlier low", async () => {
+  db.hold({});
+  minutes.push(k(T0 - MIN, MIN, 90, 130, 90, 100)); // before entry: must be ignored entirely
+  for (let i = 0; i < 12; i++) minutes.push(k(T0 + i * MIN, MIN, 100 + i, 101 + i, 100 + i, 101 + i));
+  for (let i = 1; i <= 4; i++) {
+    clock.now = T0 + i * 3 * MIN;
+    bids.DOGEUSDT = 100 + i * 3;
+    await runBinanceMomentum(db.asDb());
+    assert.equal(db.positions[0].status, "open");
+  }
+  assert.equal(db.positions[0].highest_price, 112);
+  assert.ok(Math.abs(db.positions[0].trailing_stop_price - 112 * 0.98) < 1e-9);
+});
+
+test("a dip between runs triggers the stop that was active at that moment", async () => {
+  db.hold({});
+  minutes = [k(T0, MIN, 100, 110, 100, 110), k(T0 + MIN, MIN, 110, 110, 107, 109)];
+  clock.now = T0 + 3 * MIN;
+  bids.DOGEUSDT = 109;
+  await runBinanceMomentum(db.asDb());
+  assert.equal(db.positions[0].exit_reason, "trailing_stop");
+  assert.ok(Math.abs(db.positions[0].exit_price! - 107.8 * 0.9995) < 1e-9);
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+test("a gap below the stop fills at the gap price, not at the stop", async () => {
+  db.hold({});
+  minutes = [k(T0, MIN, 90, 91, 89, 90)];
+  clock.now = T0 + 3 * MIN;
+  bids.DOGEUSDT = 90;
+  await runBinanceMomentum(db.asDb());
+  assert.ok(Math.abs(db.positions[0].exit_price! - 90 * 0.9995) < 1e-9);
+});
+
+test("one failing coin does not block exits or lose money", async () => {
+  db.hold({});
+  bids.DOGEUSDT = 97;
+  bars = (s, l) => (s === "BTCUSDT" ? 503 : flatBars(s, l));
+  await runBinanceMomentum(db.asDb());
+  assert.equal(db.positions[0].status, "closed");
+  assert.ok(db.cashGap() < 1e-4);
+  assert.match(db.commits[0].run.summary, /WARN 1 coins not scanned/);
+});
+
+test("a total outage changes nothing and is recorded as an error", async () => {
+  db.hold({});
+  mockApi(() => 503);
+  await assert.rejects(runBinanceMomentum(db.asDb()));
+  assert.equal(db.positions[0].status, "open");
+  assert.equal(db.portfolio.cash_usd, 425);
+  assert.equal(db.errors.length, 1);
+  assert.equal(db.leased, false);
+});
+
+test("one breakout candle is traded once, and overlapping runs are skipped", async () => {
+  clock.now = T0 - MIN;
+  bars = (s, l) => (s === "BTCUSDT" ? breakoutBars(s, l) : flatBars(s, l));
+  bids.BTCUSDT = breakoutBars("", 500).at(-1)![4];
+  const both = await Promise.all([runBinanceMomentum(db.asDb()), runBinanceMomentum(db.asDb())]);
+  assert.equal(both.filter((s) => s.startsWith("Skipped")).length, 1);
+  assert.equal(db.positions.length, 1);
+
+  db.positions[0].trailing_stop_price = bids.BTCUSDT * 2;
+  for (let i = 0; i < 3; i++) {
+    clock.now += 3 * MIN;
+    await runBinanceMomentum(db.asDb());
+  }
+  assert.equal(db.positions.length, 1);
+  assert.equal(db.positions[0].status, "closed");
+  assert.ok(db.cashGap() < 1e-4);
+});

@@ -1,0 +1,266 @@
+import { runCycle } from "./cycle.ts";
+import type { Lease, SupabaseDb } from "./db.ts";
+import {
+  applyCandles,
+  applyQuote,
+  computeEquity,
+  handleMissingData,
+  openPosition,
+  round4,
+  signedUsd,
+} from "./engine.ts";
+import { errorText, fetchJson } from "./http.ts";
+import { atrWilder, ema, rsiWilder } from "./indicators.ts";
+import type { BookQuote, Candle, CycleResult, EngineConfig, EntrySignal, Position } from "./types.ts";
+
+export const BINANCE_KEY = "binance_momentum_15m";
+export const BINANCE_CFG: EngineConfig = {
+  feeRate: 0.001,
+  slippageBps: 5.0,
+  maxPositionPct: 0.15,
+  maxOpenPositions: 4,
+  minNotionalUsd: 15.0,
+  maxHoldHours: 36.0,
+};
+
+const MINUTE_MS = 60_000;
+const BAR_MS = 15 * MINUTE_MS;
+const KLINE_LIMIT = 500;
+/** EMA99 is still dominated by its seed on short histories. */
+const MIN_CLOSED_BARS = 400;
+const MAX_MINUTE_PAGES = 3;
+
+const CORE_WATCHLIST = [
+  "BTCUSDT",
+  "ETHUSDT",
+  "SOLUSDT",
+  "DOGEUSDT",
+  "PEPEUSDT",
+  "SHIBUSDT",
+  "BONKUSDT",
+  "WIFUSDT",
+  "FLOKIUSDT",
+  "SUIUSDT",
+  "XRPUSDT",
+  "AVAXUSDT",
+];
+
+const EXCLUDED_BASES = new Set([
+  "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE",
+  "EUR", "GBP", "TRY", "BRL", "AEUR", "EURI", "PAXG", "WBTC",
+]);
+
+const BINANCE_BASES = ["https://data-api.binance.vision/api/v3", "https://api.binance.com/api/v3"];
+
+async function binanceGet(path: string): Promise<unknown> {
+  let lastErr: unknown;
+  for (const base of BINANCE_BASES) {
+    try {
+      return await fetchJson(`${base}/${path}`);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
+}
+
+async function fetchKlines(symbol: string, interval: "1m" | "15m", limit: number, startMs?: number): Promise<Candle[]> {
+  const start = startMs === undefined ? "" : `&startTime=${startMs}`;
+  const raw = (await binanceGet(`klines?symbol=${symbol}&interval=${interval}&limit=${limit}${start}`)) as unknown[][];
+  return raw.map((r) => ({
+    openTimeMs: Number(r[0]),
+    open: Number(r[1]),
+    high: Number(r[2]),
+    low: Number(r[3]),
+    close: Number(r[4]),
+    volume: Number(r[5]),
+    closeTimeMs: Number(r[6]),
+    quoteVolume: Number(r[7]),
+  }));
+}
+
+/** One-minute candles that opened at or after the given instant, so nothing from before it leaks in. */
+async function fetchMinutesSince(symbol: string, sinceMs: number, nowMs: number): Promise<Candle[]> {
+  const out: Candle[] = [];
+  let start = Math.ceil(sinceMs / MINUTE_MS) * MINUTE_MS;
+  for (let page = 0; page < MAX_MINUTE_PAGES && start + MINUTE_MS <= nowMs; page++) {
+    const batch = await fetchKlines(symbol, "1m", 1000, start);
+    out.push(...batch);
+    if (batch.length < 1000) break;
+    start = batch[batch.length - 1].openTimeMs + MINUTE_MS;
+  }
+  return out;
+}
+
+export function selectCandidates(tickers: Array<Record<string, unknown>>): string[] {
+  const movers: Array<[number, string]> = [];
+  for (const row of tickers) {
+    const sym = String(row.symbol ?? "");
+    if (!sym.endsWith("USDT")) continue;
+    const base = sym.slice(0, -4);
+    if (EXCLUDED_BASES.has(base) || /(UP|DOWN|BULL|BEAR)$/.test(base)) continue;
+    const pct = Number(row.priceChangePercent ?? 0);
+    if (Number(row.quoteVolume ?? 0) >= 20_000_000 && pct > 1.0) movers.push([pct, sym]);
+  }
+  movers.sort((a, b) => b[0] - a[0]);
+  return [...new Set([...CORE_WATCHLIST, ...movers.slice(0, 12).map(([, sym]) => sym)])];
+}
+
+export function evaluateBreakout(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  if (q.spreadBps > 25.0) return null;
+  const closed = candles.filter((c) => c.closeTimeMs < nowMs);
+  if (closed.length < MIN_CLOSED_BARS) return null;
+
+  const sigBar = closed[closed.length - 1];
+  const prior = closed.slice(-21, -1);
+  if (sigBar.open <= 0 || nowMs - sigBar.closeTimeMs > BAR_MS) return null;
+
+  const bodyPct = ((sigBar.close - sigBar.open) / sigBar.open) * 100.0;
+  const range = sigBar.high - sigBar.low;
+  if (bodyPct < 0.70 || range <= 0 || (sigBar.close - sigBar.low) / range < 0.65) return null;
+
+  const priorHigh = Math.max(...prior.map((c) => c.high));
+  if (sigBar.close <= priorHigh) return null;
+
+  const avgQvol = prior.reduce((a, c) => a + c.quoteVolume, 0) / prior.length;
+  const volRatio = avgQvol > 0 ? sigBar.quoteVolume / avgQvol : 0;
+  if (volRatio < 1.75) return null;
+
+  const closes = closed.map((c) => c.close);
+  const ema25 = ema(closes, 25);
+  const ema99 = ema(closes, 99);
+  const preRsi = rsiWilder(closes.slice(0, -1), 14);
+  const postRsi = rsiWilder(closes, 14);
+  const atr14 = atrWilder(closed, 14);
+  if (ema25 === null || ema99 === null || preRsi === null || postRsi === null || !atr14) return null;
+
+  if (!(sigBar.close > ema25 && ema25 >= ema99 * 0.995)) return null;
+  if (!(preRsi >= 45.0 && preRsi <= 75.0)) return null;
+  if (q.askPrice <= sigBar.open) return null;
+  const chasePct = ((q.askPrice - sigBar.close) / sigBar.close) * 100.0;
+  if (chasePct > 1.50 || chasePct < -0.60) return null;
+
+  const atrPct = (atr14 / q.askPrice) * 100.0;
+  const trailPct = round4(Math.min(6.0, Math.max(1.8, atrPct * 2.2)));
+  return {
+    symbol: sym,
+    market: "binance_spot",
+    signalKey: `${sym}:${sigBar.openTimeMs}`,
+    trailPct,
+    takeProfitPct: null,
+    reason: `15m breakout +${bodyPct.toFixed(2)}% | vol ${volRatio.toFixed(1)}x | preRSI ${preRsi.toFixed(1)} | trail ${trailPct.toFixed(2)}%`,
+    score: round4(volRatio * 10.0 + bodyPct),
+    meta: {
+      body_pct: round4(bodyPct),
+      vol_ratio: round4(volRatio),
+      pre_rsi_14: round4(preRsi),
+      rsi_14: round4(postRsi),
+      atr_pct: round4(atrPct),
+      prior_20_high: priorHigh,
+      spread_bps: round4(q.spreadBps),
+      signal_age_sec: Math.round((nowMs - sigBar.closeTimeMs) / 1000),
+    },
+  };
+}
+
+async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>> {
+  const quotes = new Map<string, BookQuote>();
+  for (const b of (await binanceGet("ticker/bookTicker")) as Array<Record<string, unknown>>) {
+    const symbol = String(b.symbol ?? "");
+    if (!needed.has(symbol)) continue;
+    const bidPrice = Number(b.bidPrice ?? 0);
+    const askPrice = Number(b.askPrice ?? 0);
+    if (bidPrice > 0 && askPrice >= bidPrice) {
+      quotes.set(symbol, { symbol, bidPrice, askPrice, spreadBps: ((askPrice - bidPrice) / bidPrice) * 10000.0 });
+    }
+  }
+  return quotes;
+}
+
+async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
+  const nowMs = Date.now();
+  const notes: string[] = [];
+  const openPositions = await db.listOpenPositions(BINANCE_KEY);
+
+  let candidates: string[] = [];
+  try {
+    candidates = selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>);
+  } catch (e) {
+    notes.push(`WARN no entry scan: ${errorText(e).slice(0, 80)}`);
+  }
+  const quotes = await fetchQuotes(new Set(["BTCUSDT", ...openPositions.map((p) => p.symbol), ...candidates]));
+
+  const stillOpen: Position[] = [];
+  for (const pos of openPositions) {
+    const q = quotes.get(pos.symbol);
+    let closed: boolean;
+    if (!q) {
+      closed = handleMissingData(BINANCE_CFG, portfolio, pos, nowMs);
+    } else {
+      try {
+        const minutes = await fetchMinutesSince(pos.symbol, Date.parse(pos.last_checked_at), nowMs);
+        closed = applyCandles(BINANCE_CFG, portfolio, pos, minutes, nowMs) ||
+          applyQuote(BINANCE_CFG, portfolio, pos, q, nowMs);
+      } catch (e) {
+        // last_checked_at has not moved, so the next run replays the minutes missed here.
+        notes.push(`WARN ${pos.symbol} not checked: ${errorText(e).slice(0, 80)}`);
+        closed = false;
+      }
+    }
+    if (closed) notes.push(`EXIT ${pos.symbol} (${pos.exit_reason}: ${signedUsd(pos.net_pnl_usd)})`);
+    else stillOpen.push(pos);
+  }
+
+  const signals: EntrySignal[] = [];
+  let scanFailures = 0;
+  if (stillOpen.length < BINANCE_CFG.maxOpenPositions && candidates.length) {
+    const traded = new Set((await db.listRecentTrades(BINANCE_KEY, nowMs - 24 * 3600_000)).map((t) => t.signal_key));
+    const openSyms = new Set(stillOpen.map((p) => p.symbol));
+    const targets = candidates.filter((s) => !openSyms.has(s) && quotes.has(s));
+    for (let i = 0; i < targets.length; i += 6) {
+      const batch = targets.slice(i, i + 6);
+      const loaded = await Promise.allSettled(batch.map((sym) => fetchKlines(sym, "15m", KLINE_LIMIT)));
+      loaded.forEach((res, j) => {
+        if (res.status === "rejected") {
+          scanFailures += 1;
+          return;
+        }
+        const sig = evaluateBreakout(batch[j], res.value, quotes.get(batch[j])!, nowMs);
+        if (sig && !traded.has(sig.signalKey)) signals.push(sig);
+      });
+    }
+  }
+  if (scanFailures) notes.push(`WARN ${scanFailures} coins not scanned`);
+
+  signals.sort((a, b) => b.score - a.score);
+  const opened: Position[] = [];
+  for (const sig of signals) {
+    const q = quotes.get(sig.symbol)!;
+    const equity = computeEquity(portfolio, stillOpen, quotes);
+    const pos = openPosition(BINANCE_CFG, portfolio, sig, q, equity, stillOpen, nowMs);
+    if (!pos) continue;
+    opened.push(pos);
+    stillOpen.push(pos);
+    notes.push(`BUY ${sig.symbol} @ ${pos.entry_price.toPrecision(6)}`);
+  }
+
+  const equity = computeEquity(portfolio, stillOpen, quotes);
+  return {
+    portfolio,
+    updates: openPositions,
+    inserts: opened,
+    whales: [],
+    lots: [],
+    btc_price_usd: quotes.get("BTCUSDT")?.bidPrice ?? null,
+    run: {
+      scanned_count: candidates.length,
+      opened_count: opened.length,
+      closed_count: openPositions.filter((p) => p.status === "closed").length,
+      equity_usd: equity,
+      summary: `Scanned ${candidates.length} coins | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || "No new breakouts or exits this cycle"}`,
+    },
+  };
+}
+
+export const runBinanceMomentum = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, BINANCE_KEY, (lease) => decide(db, lease));

@@ -5,7 +5,7 @@ from typing import Any
 
 from paper_sim.http_utils import http_request
 from paper_sim.models import BookQuote, Candle, SolanaSwap, SolanaTokenSnapshot
-from paper_sim.storage import _parse_iso_dt
+from paper_sim.storage import parse_iso_dt
 
 import time
 from datetime import datetime, timezone
@@ -140,7 +140,7 @@ class SolanaPublicDexClient:
             tx_hash = str(attrs.get("tx_hash", "")).strip()
             from_tok = str(attrs.get("from_token_address", "")).strip()
             to_tok = str(attrs.get("to_token_address", "")).strip()
-            ts = _parse_iso_dt(attrs.get("block_timestamp"))
+            ts = parse_iso_dt(attrs.get("block_timestamp"))
             if not wallet or not tx_hash or ts is None:
                 continue
 
@@ -179,10 +179,10 @@ class SolanaPublicDexClient:
             )
         return swaps
 
-    def fetch_pool_ohlcv_15m(self, pool_address: str, limit: int = 6) -> list[Candle]:
+    def fetch_pool_ohlcv_1m(self, pool_address: str, limit: int = 1000) -> list[Candle]:
         payload = self._get_json(
             f"{GECKOTERMINAL_BASE}/networks/solana/pools/{pool_address}/ohlcv/minute",
-            params={"aggregate": 15, "limit": limit},
+            params={"aggregate": 1, "limit": limit},
             pace=True,
         )
         raw_list = (
@@ -203,7 +203,7 @@ class SolanaPublicDexClient:
                     low=float(row[3]),
                     close=float(row[4]),
                     volume=float(row[5]),
-                    close_time_ms=(ts_sec + 900) * 1000 - 1,
+                    close_time_ms=(ts_sec + 60) * 1000 - 1,
                     quote_volume=float(row[5]),
                 )
             )

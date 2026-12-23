@@ -165,6 +165,34 @@ class PaperEngineTests(unittest.TestCase):
         self.assertEqual(self.portfolio.losses_count, 1)
 
 
+class CandleReplayTests(unittest.TestCase):
+    def test_rising_trade_is_not_stopped_by_its_own_earlier_low(self) -> None:
+        engine = PaperTradingEngine()
+        portfolio = MemoryStorage().get_or_create_portfolio("s", "s", 500.0)
+        start = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        base_ms = int(start.timestamp() * 1000)
+        pos = engine.open_position(
+            portfolio,
+            EntrySignal("XUSDT", "binance_spot", trail_pct=2.0, reason="t", score=1.0),
+            BookQuote("XUSDT", 100.0, 100.0),
+            500.0,
+            [],
+            start,
+        )
+        assert pos is not None
+        candles = [
+            Candle(base_ms + i * 60_000, 100.0 + i, 101.0 + i, 100.0 + i, 101.0 + i, 1.0,
+                   base_ms + (i + 1) * 60_000 - 1, 1.0)
+            for i in range(-1, 10)
+        ]
+        for minute in (3, 6, 9):
+            closed = engine.apply_new_candles(
+                portfolio, pos, candles, start + timedelta(minutes=minute)
+            )
+            self.assertFalse(closed)
+        self.assertAlmostEqual(pos.highest_price, 109.0)
+
+
 class StrategyAndIndicatorTests(unittest.TestCase):
     def test_indicators_produce_valid_readings(self) -> None:
         closes = [100.0 + (i * 0.25) for i in range(110)]
@@ -197,7 +225,7 @@ class StrategyAndIndicatorTests(unittest.TestCase):
         candles: list[Candle] = []
         # 108 steady consolidation candles with gradual uptrend so EMA25 > EMA99 and RSI ~65
         price = 95.0
-        for i in range(108):
+        for i in range(420):
             step = 0.05 if i % 3 != 0 else -0.04
             o = price
             c = price + step
@@ -223,26 +251,26 @@ class StrategyAndIndicatorTests(unittest.TestCase):
         bo_low = bo_open * 0.999
         candles.append(
             Candle(
-                open_time_ms=108 * 900_000,
+                open_time_ms=420 * 900_000,
                 open=bo_open,
                 high=bo_high,
                 low=bo_low,
                 close=bo_close,
                 volume=2800.0,
-                close_time_ms=109 * 900_000 - 1,
+                close_time_ms=421 * 900_000 - 1,
                 quote_volume=280_000.0,
             )
         )
         # Forming candle (index -1)
         candles.append(
             Candle(
-                open_time_ms=109 * 900_000,
+                open_time_ms=421 * 900_000,
                 open=bo_close,
                 high=bo_close * 1.002,
                 low=bo_close * 0.999,
                 close=bo_close * 1.001,
                 volume=300.0,
-                close_time_ms=110 * 900_000 - 1,
+                close_time_ms=422 * 900_000 - 1,
                 quote_volume=30_000.0,
             )
         )

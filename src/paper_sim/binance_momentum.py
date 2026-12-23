@@ -49,6 +49,11 @@ EXCLUDED_BASES: frozenset[str] = frozenset(
 )
 
 
+# EMA99 is still dominated by its seed on short histories.
+MIN_BARS = 400
+KLINE_LIMIT = 500
+
+
 @dataclass(frozen=True, slots=True)
 class MomentumParams:
     min_24h_quote_vol_usd: float = 20_000_000.0
@@ -105,7 +110,7 @@ def evaluate_breakout_signal(
 ) -> EntrySignal | None:
     """Evaluate closed 15m candle for volume-backed green momentum breakout."""
     cfg = params or MomentumParams()
-    if len(candles) < 105:
+    if len(candles) < MIN_BARS:
         return None
     if quote.spread_bps > cfg.max_spread_bps:
         return None
@@ -237,33 +242,28 @@ def run_binance_momentum_cycle(
     for pos in open_positions:
         quote = quotes.get(pos.symbol)
         if quote is None:
-            still_open.append(pos)
-            continue
-
-        candles = api.fetch_klines(pos.symbol, interval="15m", limit=6)
-        # Check candles opened/active since position entry for intra-bar highs & lows
-        opened_ms = int(pos.opened_at.timestamp() * 1000)
-        relevant = [c for c in candles if c.close_time_ms >= opened_ms]
-        interval_high = max((c.high for c in relevant), default=quote.bid_price)
-        interval_low = min((c.low for c in relevant), default=quote.bid_price)
-
-        updated_pos, was_closed, was_modified = sim.evaluate_open_position(
-            portfolio=portfolio,
-            position=pos,
-            quote=quote,
-            interval_high=interval_high,
-            interval_low=interval_low,
-            now_utc=now_utc,
-        )
-        if was_closed:
-            storage.update_position(updated_pos)
-            closed_count += 1
-            pnl = updated_pos.net_pnl_usd or 0.0
-            closed_notes.append(f"EXIT {pos.symbol} ({updated_pos.exit_reason}: {pnl:+.2f} USD)")
+            was_closed = sim.handle_missing_data(portfolio, pos, now_utc)
         else:
-            if was_modified:
-                storage.update_position(updated_pos)
-            still_open.append(updated_pos)
+            pos.data_missing_since = None
+            since = pos.last_checked_at or pos.opened_at
+            minutes = api.fetch_klines(
+                pos.symbol,
+                interval="1m",
+                limit=1000,
+                start_time_ms=int(since.timestamp() * 1000),
+            )
+            was_closed = sim.apply_new_candles(portfolio, pos, minutes, now_utc)
+            if not was_closed:
+                _, was_closed, _ = sim.evaluate_open_position(
+                    portfolio, pos, quote, quote.bid_price, quote.bid_price, now_utc
+                )
+        storage.update_position(pos)
+        if was_closed:
+            closed_count += 1
+            pnl = pos.net_pnl_usd or 0.0
+            closed_notes.append(f"EXIT {pos.symbol} ({pos.exit_reason}: {pnl:+.2f} USD)")
+        else:
+            still_open.append(pos)
 
     # Step 2: Scan candidates for fresh 15m momentum breakouts if slots remain
     signals: list[EntrySignal] = []
@@ -275,7 +275,7 @@ def run_binance_momentum_cycle(
             quote = quotes.get(sym)
             if quote is None:
                 continue
-            candles = api.fetch_klines(sym, interval="15m", limit=120)
+            candles = api.fetch_klines(sym, interval="15m", limit=KLINE_LIMIT)
             sig = evaluate_breakout_signal(sym, candles, quote, cfg)
             if sig is not None:
                 signals.append(sig)

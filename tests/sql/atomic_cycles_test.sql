@@ -1,0 +1,83 @@
+-- Run after migrations 001, 002 and 004 on a throwaway database. Any failure raises and stops.
+do $$
+declare
+  k constant text := 'binance_momentum_15m';
+  lease jsonb;
+  tok uuid;
+  pos_id bigint;
+  buy jsonb;
+  failed boolean;
+begin
+  lease := public.sim_acquire_lease(k);
+  tok := (lease ->> 'lease_token')::uuid;
+  assert tok is not null, 'first run gets the lease';
+  assert public.sim_acquire_lease(k) is null, 'second run is refused';
+
+  buy := '{"market":"binance_spot","symbol":"XUSDT","quantity":1e12,"notional_entry_usd":74.925,"entry_price":1.23456789e-10,
+    "highest_price":1.23456789e-10,"trail_pct":2,"trailing_stop_price":1.2e-10,"take_profit_price":null,"entry_fee_usd":0.075,
+    "slippage_bps":5,"entry_reason":"t","signal_meta":{},"signal_key":"XUSDT:1","opened_at":"2026-12-22T12:00:00Z",
+    "last_checked_at":"2026-12-22T12:00:00Z"}';
+
+  -- Wrong cash: the insert must roll back with everything else.
+  failed := false;
+  begin
+    perform public.sim_commit_cycle(k, tok, jsonb_build_object('inserts', jsonb_build_array(buy),
+      'portfolio', '{"cash_usd":500,"realized_pnl_usd":0,"total_fees_usd":0,"wins_count":0,"losses_count":0}'::jsonb,
+      'run', '{"scanned_count":1,"opened_count":1,"closed_count":0,"equity_usd":500,"summary":"s"}'::jsonb));
+  exception when raise_exception then failed := true;
+  end;
+  assert failed, 'unbalanced cash is refused';
+  assert not exists (select 1 from public.sim_positions), 'nothing was half saved';
+
+  perform public.sim_commit_cycle(k, tok, jsonb_build_object('inserts', jsonb_build_array(buy), 'btc_price_usd', 90000,
+    'portfolio', '{"cash_usd":425,"realized_pnl_usd":0,"total_fees_usd":0.075,"wins_count":0,"losses_count":0}'::jsonb,
+    'run', '{"scanned_count":1,"opened_count":1,"closed_count":0,"equity_usd":450,"summary":"s"}'::jsonb));
+  select id into pos_id from public.sim_positions where entry_price = 1.23456789e-10;
+  assert pos_id is not null, 'tiny prices keep full precision';
+  assert (select max_drawdown_pct from public.sim_portfolios where strategy_key = k) = 10, 'drawdown tracked';
+
+  -- A stale run holding the old token cannot write.
+  failed := false;
+  begin
+    perform public.sim_commit_cycle(k, tok, '{}'::jsonb);
+  exception when raise_exception then failed := true;
+  end;
+  assert failed, 'old lease token is fenced off';
+
+  tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
+  perform public.sim_fail_cycle(k, tok, 'ERROR: boom');
+  assert (select equity_usd from public.sim_runs where status = 'error') = 450, 'errors are logged with last equity';
+
+  tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
+  assert tok is not null, 'a failed run frees the lease';
+  perform public.sim_commit_cycle(k, tok, jsonb_build_object(
+    'updates', jsonb_build_array(jsonb_build_object('id', pos_id, 'status', 'closed', 'highest_price', 2e-10,
+      'trailing_stop_price', 1.9e-10, 'exit_price', 1.9e-10, 'exit_fee_usd', 0.1, 'net_pnl_usd', 5, 'net_pnl_pct', 6.6667,
+      'exit_reason', 'trailing_stop', 'closed_at', now(), 'last_checked_at', now())),
+    'portfolio', '{"cash_usd":505,"realized_pnl_usd":5,"total_fees_usd":0.175,"wins_count":1,"losses_count":0}'::jsonb,
+    'run', '{"scanned_count":1,"opened_count":0,"closed_count":1,"equity_usd":505,"summary":"s"}'::jsonb));
+  assert (select count(*) = 1 and bool_and(runs_count = 2 and low_equity_usd = 450 and close_equity_usd = 505 and btc_close_usd = 90000)
+    from public.sim_equity_daily), 'daily equity rolled up';
+
+  -- The same signal may not be bought twice, even after the first trade closed.
+  tok := (public.sim_acquire_lease(k) ->> 'lease_token')::uuid;
+  failed := false;
+  begin
+    perform public.sim_commit_cycle(k, tok, jsonb_build_object('inserts', jsonb_build_array(buy),
+      'portfolio', '{"cash_usd":430,"realized_pnl_usd":5,"total_fees_usd":0.25,"wins_count":1,"losses_count":0}'::jsonb,
+      'run', '{"scanned_count":1,"opened_count":1,"closed_count":0,"equity_usd":505,"summary":"s"}'::jsonb));
+  exception when unique_violation then failed := true;
+  end;
+  assert failed, 'a signal trades once';
+  perform public.sim_fail_cycle(k, tok, 'done');
+
+  insert into public.sim_whale_wallets (wallet_address) values ('w');
+  perform private.sim_start_new_epoch('epoch1');
+  assert (select cash_usd from public.sim_portfolios where strategy_key = k) = 500, 'fresh books';
+  assert (select cash_usd from public.sim_portfolios where strategy_key = k || '__epoch1') = 505, 'old books kept';
+  assert (select count(*) from public.sim_positions where strategy_key = k || '__epoch1') = 1, 'old trades kept';
+  assert (select count(*) from private.sim_whale_wallets__epoch1) = 1, 'old reputations kept';
+  assert not exists (select 1 from public.sim_whale_wallets), 'reputations restart';
+  assert not has_function_privilege('anon', 'public.sim_commit_cycle(text,uuid,jsonb)', 'execute'), 'anon cannot commit';
+  assert has_function_privilege('service_role', 'public.sim_commit_cycle(text,uuid,jsonb)', 'execute'), 'service role can';
+end $$;

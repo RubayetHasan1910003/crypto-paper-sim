@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -v
+        env:
+          PYTHONPATH: src
+
+  edge_function:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: deno check supabase/functions/paper-sim/index.ts
+      - run: node --test tests/edge/*.test.ts
+
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: throwaway
+    steps:
+      - uses: actions/checkout@v4
+      # 003 and 005 need Supabase-only extensions (pg_cron, pg_net, Vault).
+      - run: |
+          psql -v ON_ERROR_STOP=1 \
+            -c "create role anon" -c "create role authenticated" -c "create role service_role" \
+            -f supabase/migrations/001_init_paper_trading_simulator.sql \
+            -f supabase/migrations/002_add_solana_whale_simulator.sql \
+            -f supabase/migrations/004_atomic_cycles.sql \
+            -f tests/sql/atomic_cycles_test.sql

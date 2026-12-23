@@ -1,23 +1,49 @@
 # Crypto Paper Simulator (Binance Spot Momentum + Solana DEX Whale Copy)
 
-A zero-dependency, modular, strictly-typed crypto paper-trading simulator modeling realistic execution costs (bid-ask spread, AMM slippage, exchange/LP swap fees, and hardcoded position-size limits).
+Paper trading only: no real orders, no wallets, no exchange keys. It measures whether two ideas survive realistic costs. It does not assume that they do.
 
 ## Strategies
 
-1. `binance_momentum_15m` — Scans liquid Binance Spot USDT pairs (majors + memecoins + top 24h movers) via `data-api.binance.vision` for volume-backed 15m closed-candle breakouts with pre-breakout RSI exhaustion filtering and ATR-based ratcheting trailing stops (`0.10%` fee/side, `5 bps` slippage).
-2. `solana_whale_copy` — Profiles live `$1,000+` whale wallets across active Solana DEX pools (GeckoTerminal + DexScreener public APIs, zero wallet or API keys required), blocks MEV/sandwich/wash bots (`<=45s` or same-block round-trip flippers) and honeypots/thin-liquidity rugs, copies high-conviction whale accumulation, and exits at `+80%`, `14%` trailing stop, rug-liquidity drain (`<$10k`), or **as soon as a copied whale starts selling** (`0.25%` DEX LP fee/side, `35 bps` latency/impact slippage).
+1. `binance_momentum_15m`: buys volume-backed breakouts on closed 15m candles of liquid USDT pairs. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread, `0.10%` fee and `5 bps` slippage per side.
+2. `solana_whale_copy`: copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins). Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: PumpSwap's official market-cap fee tiers (Raydium `0.25%`, other DEXes assumed `0.30%`), spread, size-based price impact and `35 bps` slippage per side. Pools costing more than `3.5%` for a round trip are skipped.
 
-## Dual-Runtime Layout
+Both risk at most 15% of equity per trade and hold at most 4 trades.
 
-- `supabase/functions/paper-sim/index.ts` — Production TypeScript/Deno Supabase Edge Function triggered every **3 minutes** (`*/3 * * * *`) by Postgres `pg_cron` + `pg_net`, authenticated via a 256-bit token stored in Supabase Vault (`rpc/verify_cron_token`).
-- `src/paper_sim/` — Zero-dependency Python 3.11+ package + CLI (`python -m paper_sim --strategy all --dry-run`) and unit test suite (`tests/`), used for local dry-runs, CI verification, and manual GitHub Actions `workflow_dispatch` runs.
-- `supabase/migrations/` — Sequential Postgres 17 migrations (`001` core tables/RLS/`sim_scoreboard` view, `002` `sim_whale_wallets`, `003` `pg_cron` + `pg_net` + Vault auth + 14-day `sim_runs` log pruning).
+## How a run works
 
-## Running Locally (Zero Dependencies, Zero Keys Needed)
+`pg_cron` calls the Edge Function `supabase/functions/paper-sim` every 3 minutes. Each strategy then:
+
+1. takes a lease (`sim_acquire_lease`), so overlapping runs are skipped;
+2. makes every decision in memory;
+3. saves everything in one transaction (`sim_commit_cycle`), which refuses to commit if cash does not balance or more than 4 trades are open.
+
+A failed run changes no trades. It is logged in `sim_runs` with `status = 'error'`.
+
+The Python package in `src/paper_sim` is an in-memory dry run and cannot write to the live database. It does not have the per-token whale lots, the DEX fee tiers, the round-trip cost limit or the re-entry guard, so its Solana signals can differ from production.
+
+## Tests
 
 ```bash
+node --test tests/edge/*.test.ts
 PYTHONPATH=src python -m unittest discover -s tests -v
-PYTHONPATH=src python -m paper_sim --strategy all --dry-run
+PYTHONPATH=src python -m paper_sim
 ```
 
-> Disclaimer: Educational paper-trading simulation only. Never places real orders or accepts exchange/wallet private keys.
+CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_test.sql` on Postgres 17.
+
+## Deploying the version with migrations 004 and 005
+
+Order matters. The old function keeps working after step 1.
+
+1. Run `004_atomic_cycles.sql`.
+2. Deploy all files in `supabase/functions/paper-sim`, with JWT verification off (see `supabase/config.toml`).
+3. Wait for two `ok` rows per strategy in `sim_runs`.
+4. Run `005_retention.sql`.
+5. Start the measured period with `select private.sim_start_new_epoch('epoch1');`. It archives the old books under `<strategy>__epoch1` and opens fresh $500 portfolios. Fill in the start date in `PREREGISTRATION.md`.
+
+## Known limits
+
+- Solana exits see one price every 3 minutes, so a spike or dip in between is missed.
+- Copied buys can be up to 20 minutes old. `signal_age_sec` and `price_vs_whale_pct` are stored with each trade to measure what that delay costs.
+- GeckoTerminal returns at most 300 trades per pool and rate-limits. When whale trades cannot be read, the run summary says `WARN whale watch`.
+- Open whale bags that lose half their value, or are under water after 24h, count as losses. Paper gains are not counted as wins. This is deliberately pessimistic.

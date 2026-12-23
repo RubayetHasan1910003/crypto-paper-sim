@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from paper_sim.engine import EngineConfig, PaperTradingEngine
 from paper_sim.models import (
     BookQuote,
+    Candle,
     EntrySignal,
     Position,
     RunRecord,
@@ -37,7 +38,7 @@ SOLANA_DEX_ENGINE_CONFIG = EngineConfig(
 @dataclass(frozen=True, slots=True)
 class WhaleCopyParams:
     max_pools_to_scan: int = 10
-    max_safe_pools_to_inspect_trades: int = 5
+    max_safe_pools_to_inspect_trades: int = 4
     min_swap_usd: float = 1000.0
     min_whale_net_buy_usd: float = 1500.0
     min_cluster_total_buy_usd: float = 3500.0
@@ -341,9 +342,18 @@ def run_solana_whale_cycle(
         snap = snapshots.get(mint)
 
         # Rug-pull / liquidity drain guard
-        if snap is None or snap.liquidity_usd < cfg.rug_emergency_liquidity_usd:
-            fallback_px = snap.price_usd if snap else (pos.entry_price * 0.25)
-            rug_fill = max(fallback_px * 0.70, 1e-12)
+        if snap is None:
+            # "No data" is not "worth zero": hold, and write off only after hours of silence.
+            if sim.handle_missing_data(portfolio, pos, now_utc):
+                closed_count += 1
+                closed_notes.append(f"EXIT {pos.symbol} ({pos.exit_reason})")
+            else:
+                still_open.append(pos)
+            storage.update_position(pos)
+            continue
+        pos.data_missing_since = None
+        if snap.liquidity_usd < cfg.rug_emergency_liquidity_usd:
+            rug_fill = max(snap.price_usd * 0.70, 1e-12)
             sim._close_position(portfolio, pos, rug_fill, "liquidity_rug_guard", now_utc)
             storage.update_position(pos)
             closed_count += 1
@@ -386,36 +396,24 @@ def run_solana_whale_cycle(
                 closed_notes.append(f"WHALE-SELL {pos.symbol} ({pnl:+.2f} USD)")
                 continue
 
-        interval_high = quote.bid_price
-        interval_low = quote.bid_price
+        minutes: list[Candle] = []
         if active_pool:
             try:
-                candles = api.fetch_pool_ohlcv_15m(active_pool, limit=6)
+                minutes = api.fetch_pool_ohlcv_1m(active_pool)
             except RuntimeError:
-                candles = []
-            opened_ms = int(pos.opened_at.timestamp() * 1000)
-            rel = [c for c in candles if c.close_time_ms >= opened_ms]
-            if rel:
-                interval_high = max(max(c.high for c in rel), quote.bid_price)
-                interval_low = min(min(c.low for c in rel), quote.bid_price)
-
-        updated_pos, was_closed, was_modified = sim.evaluate_open_position(
-            portfolio=portfolio,
-            position=pos,
-            quote=quote,
-            interval_high=interval_high,
-            interval_low=interval_low,
-            now_utc=now_utc,
-        )
+                minutes = []
+        was_closed = sim.apply_new_candles(portfolio, pos, minutes, now_utc)
+        if not was_closed:
+            _, was_closed, _ = sim.evaluate_open_position(
+                portfolio, pos, quote, quote.bid_price, quote.bid_price, now_utc
+            )
+        storage.update_position(pos)
         if was_closed:
-            storage.update_position(updated_pos)
             closed_count += 1
-            pnl = updated_pos.net_pnl_usd or 0.0
-            closed_notes.append(f"EXIT {pos.symbol} ({updated_pos.exit_reason}: {pnl:+.2f} USD)")
+            pnl = pos.net_pnl_usd or 0.0
+            closed_notes.append(f"EXIT {pos.symbol} ({pos.exit_reason}: {pnl:+.2f} USD)")
         else:
-            if was_modified:
-                storage.update_position(updated_pos)
-            still_open.append(updated_pos)
+            still_open.append(pos)
 
     # Step 2: Pre-filter pools via batched DexScreener safety checks BEFORE calling
     # rate-limited GeckoTerminal /trades endpoint on shared cloud runner IPs.
@@ -489,6 +487,8 @@ def run_solana_whale_cycle(
             params=cfg,
         )
         if sig is not None:
+            # Watch the pool the whales traded in; that is where their exit will show up.
+            sig.meta["pool_address"] = p_addr
             signals.append(sig)
 
     if dirty_wallets:

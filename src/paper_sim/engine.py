@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from paper_sim.models import BookQuote, EntrySignal, PortfolioState, Position
+from paper_sim.models import BookQuote, Candle, EntrySignal, PortfolioState, Position
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +16,9 @@ class EngineConfig:
     max_open_positions: int = 4  # Maximum concurrent open positions
     min_notional_usd: float = 15.0  # Skip dust trades
     max_hold_hours: float = 36.0  # Close stagnant positions after 36h
+
+
+WRITE_OFF_AFTER = timedelta(hours=6)
 
 
 class PaperTradingEngine:
@@ -31,7 +34,8 @@ class PaperTradingEngine:
         open_value = 0.0
         for pos in open_positions:
             quote = quotes.get(pos.symbol)
-            mark_price = quote.bid_price if quote and quote.bid_price > 0 else pos.entry_price
+            has_quote = quote is not None and quote.bid_price > 0
+            mark_price = quote.bid_price if has_quote else pos.trailing_stop_price
             open_value += pos.quantity * mark_price
         return round(portfolio.cash_usd + open_value, 6)
 
@@ -95,6 +99,43 @@ class PaperTradingEngine:
 
         return position, False, modified
 
+    def apply_new_candles(
+        self,
+        portfolio: PortfolioState,
+        position: Position,
+        candles: list[Candle],
+        now_utc: datetime,
+    ) -> bool:
+        """Apply closed one-minute candles in time order, each exactly once.
+
+        A low is only compared with the stop that existed before that candle, so an old low
+        cannot trigger a newer, higher stop. Returns True when the position closed.
+        """
+        for candle in candles:
+            opened = datetime.fromtimestamp(candle.open_time_ms / 1000, timezone.utc)
+            closed = datetime.fromtimestamp((candle.close_time_ms + 1) / 1000, timezone.utc)
+            if opened < (position.last_checked_at or position.opened_at) or closed > now_utc:
+                continue
+            position.last_checked_at = closed
+            bar_quote = BookQuote(position.symbol, candle.close, candle.close)
+            _, was_closed, _ = self.evaluate_open_position(
+                portfolio, position, bar_quote, candle.high, candle.low, closed
+            )
+            if was_closed:
+                return True
+        return False
+
+    def handle_missing_data(
+        self, portfolio: PortfolioState, position: Position, now_utc: datetime
+    ) -> bool:
+        """Hold through a data gap; write off only after hours of silence."""
+        position.data_missing_since = position.data_missing_since or now_utc
+        if now_utc - position.data_missing_since < WRITE_OFF_AFTER:
+            return False
+        fill = max(position.entry_price * 0.175, 1e-12)
+        self._close_position(portfolio, position, fill, "data_unavailable_writeoff", now_utc)
+        return True
+
     def open_position(
         self,
         portfolio: PortfolioState,
@@ -155,6 +196,7 @@ class PaperTradingEngine:
             entry_reason=signal.reason,
             signal_meta=dict(signal.meta),
             opened_at=now,
+            last_checked_at=now,
         )
 
     def _close_position(

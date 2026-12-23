@@ -1,0 +1,4 @@
+# The function authenticates pg_cron itself (x-cron-token checked against Vault), and pg_net sends no
+# JWT. Without this setting a fresh deploy would turn JWT checks on and every cron call would get a 401.
+[functions.paper-sim]
+verify_jwt = false

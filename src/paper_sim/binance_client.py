@@ -82,11 +82,12 @@ class BinancePublicClient:
         symbol: str,
         interval: str = "15m",
         limit: int = 120,
+        start_time_ms: int | None = None,
     ) -> list[Candle]:
-        raw = self._get(
-            "klines",
-            params={"symbol": symbol, "interval": interval, "limit": limit},
-        )
+        params: dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": limit}
+        if start_time_ms is not None:
+            params["startTime"] = start_time_ms
+        raw = self._get("klines", params=params)
         if not isinstance(raw, list):
             raise RuntimeError(f"Unexpected klines payload for {symbol}")
         candles: list[Candle] = []
