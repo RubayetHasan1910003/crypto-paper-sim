@@ -1,17 +1,33 @@
-# Crypto Paper Simulator (Binance Spot Momentum + Solana DEX Whale Copy)
+# Crypto Paper Simulator
 
-Paper trading only: no real orders, no wallets, no exchange keys. It measures whether two ideas survive realistic costs. It does not assume that they do.
+Paper trading only: no real orders, no wallets, no exchange keys, no futures. It measures whether a few ideas survive realistic costs. It does not assume that they do.
 
 ## Strategies
 
-1. `binance_momentum_15m`: buys volume-backed breakouts on closed 15m candles of liquid USDT pairs. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread, `0.10%` fee and `5 bps` slippage per side.
-2. `solana_whale_copy`: copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: PumpSwap's official market-cap fee tiers (custom pairs `0.30%`, Raydium `0.25%`, other DEXes assumed `0.30%`), spread, size-based price impact and `35 bps` slippage per side. Pools costing more than `3.5%` for a round trip are skipped.
+Six separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
 
-Both risk at most 15% of equity per trade and hold at most 4 trades.
+**Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
+
+- `binance_momentum_15m`: 40 coins, the 12 core ones and the most traded others from an allowlist. `5 bps` slippage per side.
+- `bstocks_momentum_15m`: 24 large companies as Binance bStocks (tokenized shares). `15 bps`, because they trade less.
+
+**Whale copy** (`dex.ts`, per-chain settings in `chains.ts`): `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy`. Copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: spread, size-based price impact, `35 bps` slippage per side and the swap fee. Pools costing more than `3.5%` for a round trip are skipped.
+
+- Solana fees: PumpSwap's official market-cap tiers (custom pairs `0.30%`), Raydium `0.25%`, other DEXes assumed `0.30%`.
+- BNB Chain, Base and Ethereum fees: read from the pool name, else `0.30%` for v2 pools and `1%` for unknown ones, plus an assumed network fee ($0.05, $0.05 and $0.30 per swap). Before buying, GoPlus must confirm that the token can be sold and takes at most `1%` per transfer.
 
 ## How a run works
 
-`pg_cron` calls the Edge Function `supabase/functions/paper-sim` every 3 minutes. Each strategy then:
+`pg_cron` calls the Edge Function `supabase/functions/paper-sim` with a list of strategies. The jobs are staggered because GeckoTerminal, the source of all whale trades, limits calls per minute:
+
+| Minute | Books |
+|---|---|
+| 0, 3, 6, ... | Binance coins and stocks (one job), Solana (another) |
+| 1, 7, 13, ... | BNB Chain |
+| 2, 8, 14, ... | Base |
+| 4, 10, 16, ... | Ethereum |
+
+Each strategy then:
 
 1. takes a lease (`sim_acquire_lease`), so overlapping runs are skipped;
 2. makes every decision in memory;
@@ -19,7 +35,7 @@ Both risk at most 15% of equity per trade and hold at most 4 trades.
 
 A failed run changes no trades. It is logged in `sim_runs` with `status = 'error'`.
 
-The Python package in `src/paper_sim` is an in-memory dry run and cannot write to the live database. It does not have the per-token whale lots, the DEX fee tiers, the round-trip cost limit or the re-entry guard, so its Solana signals can differ from production.
+The Python package in `src/paper_sim` is an in-memory dry run and cannot write to the live database. It does not have the bStocks or the other chains, the per-token whale lots, the DEX fee tiers, the round-trip cost limit or the re-entry guard, so its Solana signals can differ from production.
 
 ## Dashboard
 
@@ -42,12 +58,22 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 010 (005 was withdrawn), and the bot function from commit `9188ca9`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running them again is harmless. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 011 (005 was withdrawn), and the bot function from commit `BOTSHA`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 011 again is harmless, but do not rerun 004 to 010 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
 
-**Measured period.** This temporary job checks every minute and starts the period once no trade is open, the last 20 runs of the current bot version had no error in both strategies, and the whale watch has worked in 20 runs that held a Solana trade. It archives the old books under `<strategy>__epoch1` and whale data in the `private` schema, opens fresh $500 portfolios, then removes itself:
+The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
-select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_epoch_when_ready(''<time this bot version was deployed>'')');
+select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'bstocks_momentum_15m'])$$);
+select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
+select cron.schedule('paper-sim-bnb', '1-59/6 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
+select cron.schedule('paper-sim-base', '2-59/6 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
+select cron.schedule('paper-sim-eth', '4-59/6 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
+```
+
+**Measured period.** This temporary job checks every minute and starts each book on its own, once that book has no open trade, its last 20 runs of the current bot version had no error, and (whale books) the whale watch has worked in 20 runs that held a trade. It archives the old book under `<strategy>__epoch1` and its whale data in the `private` schema, opens a fresh $500 portfolio, and removes itself after the last book:
+
+```sql
+select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_ready_books(''<time this bot version was deployed>'')');
 ```
 
 **Nothing is deleted.** The free plan allows 500 MB. `sim_runs` adds roughly 250 MB a year and the whale tables grow too, possibly by a few MB a day, so check the size monthly: `select pg_size_pretty(pg_database_size(current_database()));`. `PREREGISTRATION.md` says what to do near 400 MB.
@@ -62,11 +88,15 @@ select strategy_key, count(*) as runs,
 from public.sim_runs where ran_at > now() - interval '1 hour' group by 1;
 ```
 
-To roll back the bot, redeploy the function from commit `55d0ba0`; the later migrations are compatible with it.
+To roll back the bot, first unschedule the BNB, Base and Ethereum jobs and move their rows out of `sim_whale_wallets` and `sim_whale_lots`: older versions do not know about chains and would book those whales as Solana losses. Then redeploy the function from commit `9188ca9`.
 
 ## Known limits
 
-- Solana exits see one price every 3 minutes, so a spike or dip in between is missed.
+- Whale-copy exits see one price every 3 minutes on Solana and every 6 on the other chains, so a spike or dip in between is missed.
+- Assumed network fees are fixed. A gas spike on Ethereum would cost more than is charged here.
+- Concentrated pools (v3, v4) are priced like classic ones, which is only an approximation of their price impact.
+- bStocks trade around the clock but thinly at weekends. A stock split would look like a price crash. Whether they may be bought depends on the country.
+- The coin list is fixed. Coins listed after 2026-12-23 are not scanned.
 - Copied buys can be up to 20 minutes old. `signal_age_sec` and `price_vs_whale_pct` are stored with each trade to measure what that delay costs.
 - For coins not paired with SOL or USDC, the extra swap into the pairing token is not charged.
 - GeckoTerminal returns at most 300 trades per pool and rate-limits. When whale trades cannot be read, the run summary says `WARN whale watch`.

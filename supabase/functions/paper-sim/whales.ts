@@ -1,5 +1,5 @@
 import { round4 } from "./engine.ts";
-import type { SolanaSwap, WhaleLot, WhaleProfile } from "./types.ts";
+import type { DexSwap, WhaleLot, WhaleProfile } from "./types.ts";
 
 const MEV_FLIP_MS = 45_000;
 /** A lot counts as sold once 90% of its largest size is gone; dust should not keep it open. */
@@ -57,7 +57,7 @@ function completeRoundtrip(prof: WhaleProfile, lot: WhaleLot, pnlUsd: number, en
   lot.price_missing_since = null;
 }
 
-function applySwapToLot(prof: WhaleProfile, lot: WhaleLot, s: SolanaSwap): void {
+function applySwapToLot(prof: WhaleProfile, lot: WhaleLot, s: DexSwap): void {
   if (s.side === "buy") {
     lot.opened_at ??= new Date(s.timestampMs).toISOString();
     lot.open_tokens += s.tokenAmount;
@@ -86,13 +86,13 @@ function applySwapToLot(prof: WhaleProfile, lot: WhaleLot, s: SolanaSwap): void 
 
 /** Folds unseen swaps of one pool into wallet reputations and lots. Mutates the maps, returns touched wallets. */
 export function profileSwaps(
-  swaps: SolanaSwap[],
+  swaps: DexSwap[],
   profiles: Map<string, WhaleProfile>,
   lots: Map<string, WhaleLot>,
   tokenSymbol: string,
 ): Set<string> {
   const touched = new Set<string>();
-  const byWallet = new Map<string, SolanaSwap[]>();
+  const byWallet = new Map<string, DexSwap[]>();
   for (const sw of swaps) byWallet.set(sw.walletAddress, [...(byWallet.get(sw.walletAddress) ?? []), sw]);
 
   for (const [wallet, mine] of byWallet) {

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { BINANCE_KEY, runBinanceMomentum } from "../../supabase/functions/paper-sim/binance.ts";
+import {
+  BINANCE_KEY,
+  runBinanceMomentum,
+  runStocksMomentum,
+  selectCandidates,
+  STOCKS_KEY,
+} from "../../supabase/functions/paper-sim/binance.ts";
+import { CRYPTO_BASES } from "../../supabase/functions/paper-sim/universe.ts";
 import { clock, FakeDb, mockApi, T0 } from "./helpers.ts";
 
 const MIN = 60_000;
@@ -154,5 +161,26 @@ test("one breakout candle is traded once, and overlapping runs are skipped", asy
   }
   assert.equal(db.positions.length, 1);
   assert.equal(db.positions[0].status, "closed");
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+test("the 40 coins are real coins by volume; stablecoins, gold and stocks stay out", () => {
+  const row = (base: string, quoteVolume: number) => ({ symbol: `${base}USDT`, quoteVolume, priceChangePercent: 5 });
+  const fillers = [...CRYPTO_BASES].slice(0, 60).map((b, i) => row(b, 1000 + i));
+  const picked = selectCandidates([...fillers, row("ZEC", 9e8), row("USD1", 9e9), row("RLUSD", 9e9), row("XAUT", 9e9), row("NVDAB", 9e9), row("U", 9e9)]);
+  assert.equal(picked.length, 40);
+  assert.equal(new Set(picked).size, 40);
+  assert.equal(picked[12], "ZECUSDT");
+  assert.ok(!picked.some((s) => /USD1|RLUSD|XAUT|NVDAB|^UUSDT/.test(s)));
+});
+
+test("stocks trade in their own book, at a higher slippage, and never coins", async () => {
+  db = new FakeDb(STOCKS_KEY);
+  bars = breakoutBars;
+  const last = breakoutBars("", 500).at(-2)![4];
+  bids = { BTCUSDT: last, ZECUSDT: last, NVDABUSDT: last, ANTBUSDT: last };
+  await runStocksMomentum(db.asDb());
+  assert.deepEqual(db.positions.map((p) => p.symbol).sort(), ["ANTBUSDT", "NVDABUSDT"]);
+  assert.ok(db.positions.every((p) => p.slippage_bps === 15 && p.strategy_key === STOCKS_KEY));
   assert.ok(db.cashGap() < 1e-4);
 });

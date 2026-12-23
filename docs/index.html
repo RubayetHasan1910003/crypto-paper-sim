@@ -8,8 +8,8 @@
 <title>Paper Trading Dashboard</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M1 12l4-5 3 3 6-8' fill='none' stroke='%23257de0' stroke-width='2'/></svg>">
 <style>
-:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--line:#e6e6e6;--good:#006c10;--bad:#b92526;--ok-dot:#0aac23;--warn-dot:#fbb315;--bad-dot:#dc3c3d;--binance:#257de0;--solana:#f47230;--btc:#00b894;--track:#cce3fd}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#303030;--good:#4cc95e;--bad:#f08081;--binance:#338ced;--solana:#e76624;--btc:#00a888;--track:#0e3d7e}}
+:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--line:#e6e6e6;--good:#006c10;--bad:#b92526;--ok-dot:#0aac23;--warn-dot:#fbb315;--bad-dot:#dc3c3d;--binance:#257de0;--stocks:#f47230;--solana:#00b894;--bnb:#f2a600;--base:#ee7fac;--eth:#008a17;--btc:#6a4ce2;--track:#cce3fd}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#303030;--good:#4cc95e;--bad:#f08081;--binance:#338ced;--stocks:#e76624;--solana:#00a888;--bnb:#d28e05;--base:#e24d8b;--eth:#0aac23;--btc:#9887ef;--track:#0e3d7e}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:1200px;margin:0 auto;padding:24px 16px 48px}
@@ -56,6 +56,7 @@ details{margin-top:12px}summary{cursor:pointer;padding:4px 0}
 form{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;flex:1;min-width:200px}
 [hidden]{display:none!important}
+.legend button{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;font-size:14px;font-weight:400}.legend button[aria-pressed=true]{border-color:var(--line);font-weight:400}.legend button[aria-pressed=false]{opacity:.45;text-decoration:line-through}
 #app,#overview,#panel{min-width:0}
 [role=tablist]{display:flex;scrollbar-width:none;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin-bottom:16px}
 [role=tab]{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--ink2);padding:10px 12px;white-space:nowrap}
@@ -106,7 +107,7 @@ a{color:var(--binance)}
   <section class="card" id="holding"></section>
   <section class="card">
     <h2>Account value over time</h2>
-    <p class="sub">Each line starts at $500. “Holding BTC” is what the same $500 would be worth if you had simply bought Bitcoin on day one.</p>
+    <p class="sub">Each line starts at $500. “Holding BTC” is what $500 would be worth if you had simply bought Bitcoin when the oldest one started. Press a name to hide or show its line.</p>
     <div class="legend" id="legend"></div>
     <div id="plot"></div>
     <details><summary>Show the numbers</summary><div class="scroll"><table id="series"></table></div></details>
@@ -121,7 +122,7 @@ a{color:var(--binance)}
     <details><summary><b>What do these words mean?</b></summary><dl>
       <dt>Costs</dt><dd>Fees, the gap between buying and selling prices (spread), and the price slipping while an order fills (slippage).</dd>
       <dt>Trailing stop</dt><dd>A sell level that follows the price up but never comes down. It locks in part of a gain.</dd>
-      <dt>Whale</dt><dd>A wallet that trades large amounts. The Solana strategy copies them.</dd>
+      <dt>Whale</dt><dd>A wallet that trades large amounts. The whale copy strategies follow them.</dd>
       <dt>Largest drop</dt><dd>The biggest fall from a high point so far, also called maximum drawdown.</dd>
       <dt>Unrealized PnL</dt><dd>Profit or loss on coins not sold yet: what you would gain or lose if everything were sold now, after all costs. It changes until the bot sells.</dd>
       <dt>Open trades value</dt><dd>What the held coins were worth at the bot’s last check, before the cost of selling.</dd>
@@ -135,8 +136,23 @@ a{color:var(--binance)}
 "use strict";
 const LOCAL = location.hostname === "localhost";
 const API = LOCAL ? "/api" : "https://szoturcwgiosyfxnsutr.supabase.co/functions/v1/dashboard";
-const NAMES = { binance_momentum_15m: ["Binance breakouts", "--binance"], solana_whale_copy: ["Solana whale copy", "--solana"], btc: ["Holding BTC", "--btc"] };
-const GOAL_TRADES = 100, GOAL_DAYS = 60, STALE_MIN = 10;
+const NAMES = {
+  binance_momentum_15m: ["Binance coins", "--binance"], bstocks_momentum_15m: ["Company stocks", "--stocks"],
+  solana_whale_copy: ["Solana whale copy", "--solana"], bnb_whale_copy: ["BNB Chain whale copy", "--bnb"],
+  base_whale_copy: ["Base whale copy", "--base"], eth_whale_copy: ["Ethereum whale copy", "--eth"], btc: ["Holding BTC", "--btc"],
+};
+// Per blockchain: name, DexScreener network, wallet explorer.
+const CHAINS = {
+  solana: ["Solana", "solana", "https://solscan.io/account/"], bsc: ["BNB Chain", "bsc", "https://bscscan.com/address/"],
+  base: ["Base", "base", "https://basescan.org/address/"], eth: ["Ethereum", "ethereum", "https://etherscan.io/address/"],
+};
+const CHAIN_OF = { solana_whale_copy: "solana", bnb_whale_copy: "bsc", base_whale_copy: "base", eth_whale_copy: "eth" };
+const COMPANIES = {
+  NVDAB: "Nvidia", ANTB: "Anthropic", SPCXB: "SpaceX", GOOGLB: "Google", TSLAB: "Tesla", METAB: "Meta", AAPLB: "Apple", AMZNB: "Amazon",
+  MSFTB: "Microsoft", MUB: "Micron", INTCB: "Intel", AMDB: "AMD", AVGOB: "Broadcom", TSMB: "TSMC", ORCLB: "Oracle", COINB: "Coinbase",
+  MSTRB: "Strategy", CRCLB: "Circle", SNDKB: "SanDisk", PLTRB: "Palantir", NFLXB: "Netflix", HOODB: "Robinhood", BABAB: "Alibaba", ASMLB: "ASML",
+};
+const GOAL_TRADES = 100, GOAL_DAYS = 60, STALE_MIN = 15;
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const svg = (tag, attrs, ...kids) => { const n = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) n.setAttribute(k, attrs[k]); n.append(...kids); return n; };
@@ -151,6 +167,7 @@ const price = (v) => "$" + Number(v).toLocaleString("en-US", { maximumSignifican
 const keyLine = (name) => { const n = el("i", { className: "key" }); n.style.background = `var(${NAMES[name][1]})`; return n; };
 
 let data = null, btc = null, holdings = null, viewKey = "", tab = "overview";
+const hidden = new Set();
 
 function readKey() {
   const m = /k=([0-9a-f]{64})/.exec(location.hash);
@@ -180,30 +197,29 @@ function setStatus(level, text) {
   $("status").replaceChildren(icon, text);
 }
 function renderStatus() {
-  const s = data.strategies, now = Date.now();
-  const age = Math.max(...s.map((x) => (x.last_run_at ? (now - Date.parse(x.last_run_at)) / 60000 : Infinity)));
+  const s = data.strategies.filter((x) => x.last_run_at), now = Date.now();
+  const age = s.length ? Math.max(...s.map((x) => (now - Date.parse(x.last_run_at)) / 60000)) : Infinity;
   const sum = (k) => s.reduce((a, x) => a + Number(x[k] || 0), 0);
-  if (age > STALE_MIN) setStatus("bad", "The bot has stopped running");
-  else if (s.some((x) => x.last_status === "error")) setStatus("bad", "The last run failed");
+  if (age > STALE_MIN) setStatus("bad", s.length ? `Stopped running: ${s.filter((x) => now - Date.parse(x.last_run_at) > STALE_MIN * 6e4).map((x) => NAMES[x.key][0]).join(", ")}` : "Waiting for the first run");
+  else if (s.some((x) => x.last_status === "error")) setStatus("bad", `The last run failed: ${s.filter((x) => x.last_status === "error").map((x) => NAMES[x.key][0]).join(", ")}`);
   else setStatus("ok", "Running normally");
-  const ago = !isFinite(age) ? "No runs yet" : age < 90 ? `Last run ${Math.round(age)} min ago` : `Last run ${Math.round(age / 60)} hours ago`;
+  const ago = !isFinite(age) ? "No runs yet" : age < 90 ? `Every strategy ran in the last ${Math.max(1, Math.ceil(age))} min` : `Oldest last run ${Math.round(age / 60)} hours ago`;
   $("fresh").textContent = `${ago}. Last 24h: ${sum("errors_24h")} failed runs, ${sum("warnings_24h")} with warnings.`;
 }
 
 function renderPhase() {
-  const box = $("phase");
-  if (!data.measuring) {
-    return box.replaceChildren(el("h2", { textContent: "Trial phase" }),
-      el("p", { className: "sub", textContent: `The measured test has not started. These results come partly from older, less accurate versions and will be archived. The real test then starts fresh with $500 each and needs ${GOAL_TRADES} trades over ${GOAL_DAYS} days.` }));
-  }
+  const box = $("phase"), on = data.strategies.filter((x) => x.measuring ?? data.measuring), trial = data.strategies.filter((x) => !on.includes(x));
+  const names = trial.map((x) => NAMES[x.key][0]).join(", ");
   const meter = (label, v, goal) => {
     const fill = el("div", { className: "fill" }); fill.style.width = `${Math.min(100, (v / goal) * 100)}%`;
     return el("div", { className: "meter" }, el("div", {}, el("span", { textContent: label }), el("b", { textContent: `${Math.floor(v)} of ${goal}` })), el("div", { className: "track" }, fill));
   };
+  const waiting = `Results so far are practice for the bot itself. Each strategy starts its real test on its own, once it has run without faults, with a fresh $500. It then needs ${GOAL_TRADES} trades and ${GOAL_DAYS} days. Old results are archived.`;
+  if (!on.length) return box.replaceChildren(el("h2", { textContent: "Trial phase" }), el("p", { className: "sub", textContent: waiting }));
   box.replaceChildren(el("h2", { textContent: "Progress towards a verdict" }),
     el("p", { className: "sub", textContent: "Until both goals are met, good or bad results can easily be luck." }),
-    ...data.strategies.map((s) => meter(`${NAMES[s.key][0]}: finished trades`, s.wins + s.losses, GOAL_TRADES)),
-    meter("Days", (Date.now() - Date.parse(data.strategies[0].started_at)) / 864e5, GOAL_DAYS));
+    ...on.flatMap((x) => [meter(`${NAMES[x.key][0]}: finished trades`, x.wins + x.losses, GOAL_TRADES), meter(`${NAMES[x.key][0]}: days`, (Date.now() - Date.parse(x.started_at)) / 864e5, GOAL_DAYS)]),
+    ...(trial.length ? [el("p", { className: "sub", textContent: `Still in the trial phase: ${names}.` })] : []));
 }
 
 function renderCards() {
@@ -212,7 +228,7 @@ function renderCards() {
     const open = data.trades.filter((t) => t.key === s.key && t.status === "open").length;
     const stat = (k, v) => el("div", {}, el("dt", { textContent: k }), el("dd", { textContent: v }));
     return el("section", { className: "card" },
-      el("div", { className: "name" }, keyLine(s.key), NAMES[s.key][0]),
+      el("div", { className: "name" }, keyLine(s.key), NAMES[s.key][0], el("span", { className: "sub", textContent: (s.measuring ?? data.measuring) ? "" : "Trial" })),
       el("div", { className: "hero", textContent: usd(s.equity) }),
       el("p", { className: tone(gain), textContent: `${signed(gain)} (${pct((gain / s.initial) * 100)}) since the start` }),
       el("dl", {}, stat("Won / lost", `${s.wins} / ${s.losses}`), stat("Win rate", done ? `${Math.round((s.wins / done) * 100)}%` : "No trades"),
@@ -235,9 +251,13 @@ function buildSeries() {
 const valueAt = (pts, t) => { let v = null; for (const p of pts) { if (p[0] > t) break; v = p[1]; } return v; };
 
 function renderChart() {
-  const S = buildSeries(), names = Object.keys(S), box = $("plot");
-  $("legend").replaceChildren(...names.map((n) => el("span", {}, keyLine(n), NAMES[n][0])));
-  const all = names.flatMap((n) => S[n]); if (all.length < 2) return;
+  const S = buildSeries(), box = $("plot");
+  $("legend").replaceChildren(...Object.keys(S).map((n) => {
+    const b = el("button", { type: "button", title: "Show or hide this line", onclick: () => { hidden.has(n) ? hidden.delete(n) : hidden.add(n); renderChart(); } }, keyLine(n), NAMES[n][0]);
+    b.setAttribute("aria-pressed", String(!hidden.has(n))); return b;
+  }));
+  const names = Object.keys(S).filter((n) => !hidden.has(n));
+  const all = names.flatMap((n) => S[n]); if (all.length < 2) return box.replaceChildren(el("p", { className: "sub", textContent: "Choose a line above." }));
   const W = Math.max(280, box.clientWidth), H = W < 520 ? 240 : 300, L = 48, R = 12, T = 10, B = 26;
   const x0 = Math.min(...all.map((p) => p[0])), x1 = Math.max(...all.map((p) => p[0]), x0 + 1);
   let lo = Math.min(...all.map((p) => p[1])), hi = Math.max(...all.map((p) => p[1]));
@@ -286,7 +306,7 @@ function exitText(r) {
 /** Rebuilds the mid-market prices from the cost model, so price move and costs can be shown apart. */
 function split(t) {
   const slip = t.slippage_bps / 1e4, liq = Number(t.liquidity_usd || 0);
-  const half = t.key.startsWith("solana") ? (liq >= 25e4 ? 0.0006 : liq >= 1e5 ? 0.001 : 0.0018) : Number(t.spread_bps || 0) / 2e4;
+  const half = CHAIN_OF[t.key] ? (liq >= 25e4 ? 0.0006 : liq >= 1e5 ? 0.001 : 0.0018) : Number(t.spread_bps || 0) / 2e4;
   const impact = t.has_impact && liq ? t.notional_entry_usd / (liq / 2) : 0;
   const move = t.quantity * ((t.exit_price * (1 + impact)) / (1 - slip) / (1 - half) - t.entry_price / (1 + slip) / (1 + half) / (1 + impact));
   return { move, costs: move - t.net_pnl_usd };
@@ -296,7 +316,7 @@ function held(t) {
   return m < 90 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} hours`;
 }
 const cell = (label, cls, ...kids) => { const c = el("td", { className: cls }, ...kids); if (label) c.dataset.l = label; return c; };
-const coinName = (t) => t.symbol.replace(/USDT$|:.*$/, "");
+const coinName = (t) => { const c = t.symbol.replace(/USDT$|:.*$/, ""); return COMPANIES[c] && /USDT$/.test(t.symbol) ? `${COMPANIES[c]} (${c})` : c; };
 
 // ---- Open trades with live prices. Display only: the bot reads its own prices and never sees these.
 let lastPrices = {};
@@ -317,12 +337,13 @@ async function binanceBids(list) {
   const rows = await getJson(`https://data-api.binance.vision/api/v3/ticker/bookTicker?symbols=${symbols}`);
   return list.map((t) => [t.id, Number(rows.find((x) => x.symbol === t.symbol)?.bidPrice)]);
 }
-async function solanaBids(list) {
+async function dexBids(list, chain) {
+  const same = (a) => (chain === "solana" ? a : String(a).toLowerCase());
   const mints = [...new Set(list.map((t) => t.signal_meta.token_mint))];
-  const pairs = await getJson(`https://api.dexscreener.com/tokens/v1/solana/${mints.join(",")}`);
+  const pairs = await getJson(`https://api.dexscreener.com/tokens/v1/${CHAINS[chain][1]}/${mints.join(",")}`);
   return list.map((t) => {
     // Like the bot, use the pool with the most money in it.
-    const best = pairs.filter((x) => x.baseToken?.address === t.signal_meta.token_mint && Number(x.priceUsd) > 0 && x.liquidity?.usd != null)
+    const best = pairs.filter((x) => same(x.baseToken?.address) === t.signal_meta.token_mint && Number(x.priceUsd) > 0 && x.liquidity?.usd != null)
       .sort((a, b) => b.liquidity.usd - a.liquidity.usd)[0];
     return [t.id, best ? dexBid(Number(t.quantity), Number(best.priceUsd), Number(best.liquidity.usd)) : NaN];
   });
@@ -340,8 +361,12 @@ async function loadHoldings() {
     if (!r.ok) return;
     holdings = (await r.json()).rows;
   } catch { return; /* Keep showing the previous list. */ }
-  const of = (k) => holdings.filter((t) => t.strategy_key.startsWith(k));
-  const jobs = [[of("binance"), binanceBids], [of("solana"), solanaBids]].filter(([list]) => list.length).map(([list, load]) => load(list));
+  const spot = holdings.filter((t) => !CHAIN_OF[t.strategy_key]);
+  const jobs = spot.length ? [binanceBids(spot)] : [];
+  for (const chain in CHAINS) {
+    const list = holdings.filter((t) => CHAIN_OF[t.strategy_key] === chain);
+    if (list.length) jobs.push(dexBids(list, chain));
+  }
   const live = (await Promise.allSettled(jobs)).flatMap((x) => (x.status === "fulfilled" ? x.value : []));
   const at = Date.now(), next = {};
   for (const t of holdings) {
@@ -382,12 +407,12 @@ function renderHoldings() {
     const sum = (k) => list.reduce((a, x) => a + x.now[k], 0), v = sum("pnl");
     total.push(el("p", {}, "All open trades: ", el("b", { className: tone(v), textContent: `${signed(v)} (${pct((v / sum("paid")) * 100)})` })));
   }
-  box.replaceChildren(title, note("Profit or loss if everything were sold now, after all costs. Prices update every minute while this page is open; the bot itself checks every 3 minutes."),
+  box.replaceChildren(title, note("Profit or loss if everything were sold now, after all costs. Prices update every minute while this page is open; the bot itself checks every 3 minutes (BNB Chain, Base and Ethereum every 6)."),
     ...total, el("div", { className: "scroll" }, el("table", { className: "stack" }, el("thead", {}, el("tr", {}, ...heads)), el("tbody", {}, ...rows))));
 }
 function renderTrades() {
   const list = data.trades.slice(0, 8);
-  if (!list.length) return $("trades").replaceChildren(el("tbody", {}, el("tr", {}, el("td", { className: "wide", textContent: "No trades yet. The bot checks for one every 3 minutes." }))));
+  if (!list.length) return $("trades").replaceChildren(el("tbody", {}, el("tr", {}, el("td", { className: "wide", textContent: "No trades yet. The bot looks for one every few minutes." }))));
   const rows = list.map((t) => {
     const coin = coinName(t), open = t.status === "open", s = open ? null : split(t);
     return el("tr", {},
@@ -404,8 +429,9 @@ function renderTrades() {
 // ---- Table tabs: one page of 50 rows at a time, sorted, filtered and searched by the database.
 const short = (a) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 const link = (href, text, title) => el("a", { href, textContent: text, title: title || "", target: "_blank", rel: "noopener noreferrer" });
-const wallet = (a) => link(`https://solscan.io/account/${a}`, short(a), a);
-const token = (a) => link(`https://dexscreener.com/solana/${a}`, short(a), a);
+const wallet = (a, chain = "solana") => link(CHAINS[chain][2] + a, short(a), a);
+const token = (a, chain = "solana") => link(`https://dexscreener.com/${CHAINS[chain][1]}/${a}`, short(a), a);
+const chainName = (x) => CHAINS[x.chain || "solana"][0];
 const date = (v) => (v ? when.format(Date.parse(v)) : "–");
 const money = (v) => (v == null ? "–" : usd(Number(v)));
 const gain = (v) => (v == null ? "–" : el("span", { className: tone(Number(v)), textContent: signed(Number(v)) }));
@@ -418,7 +444,8 @@ const whaleKind = (w) => w.is_flagged_mev_or_wash ? tag("warn-dot", "Bot, ignore
   : w.trust_score >= 12 && w.completed_roundtrips >= 3 && w.estimated_pnl_usd > 0 && w.winning_roundtrips * 2 >= w.completed_roundtrips ? tag("ok-dot", "Proven")
   : tag("ink2", "Not enough history");
 const asTrade = (t) => ({ ...t, key: t.strategy_key.split("__")[0], spread_bps: t.signal_meta.spread_bps, liquidity_usd: t.signal_meta.liquidity_usd, has_impact: "price_pool_address" in t.signal_meta });
-const STRATS = [["all", "All"], ["binance", "Binance"], ["solana", "Solana"]];
+const ON_CHAIN = [["solana", "Solana"], ["bnb", "BNB Chain"], ["base", "Base"], ["eth", "Ethereum"]];
+const STRATS = [["all", "All"], ["binance", "Binance"], ["stocks", "Stocks"], ...ON_CHAIN];
 
 // Column: [heading, render, sort key or null, class]
 const VIEWS = {
@@ -431,20 +458,20 @@ const VIEWS = {
       ["Bought", (t) => date(t.opened_at), "opened_at"], ["Sold", (t) => date(t.closed_at), "closed_at"], ["Held", (t) => held(t)], ["Why it ended", (t) => exitText(t.exit_reason)],
     ],
     more: (t) => {
-      const m = t.signal_meta, s = t.status === "open" ? null : split(asTrade(t));
-      const whales = (m.copied_whales || []).flatMap((w, i) => (i ? [", ", wallet(w)] : [wallet(w)]));
+      const m = t.signal_meta, chain = CHAIN_OF[t.strategy_key.split("__")[0]], s = t.status === "open" ? null : split(asTrade(t));
+      const whales = (m.copied_whales || []).flatMap((w, i) => (i ? [", ", wallet(w, chain)] : [wallet(w, chain)]));
       return [["Why it was bought", t.entry_reason], ["Money put in", money(t.notional_entry_usd)], ["Buy price", price(t.entry_price)], ["Sell price", t.exit_price ? price(t.exit_price) : "–"],
         ["Highest price seen", price(t.highest_price)], [`Trailing stop (${Number(t.trail_pct)}% below the high)`, price(t.trailing_stop_price)], ["Profit target", t.take_profit_price ? price(t.take_profit_price) : "None"],
         ["Fees", money(Number(t.entry_fee_usd) + Number(t.exit_fee_usd))], ...(s ? [["Price move (estimate)", signed(s.move)], ["All costs (estimate)", usd(s.costs)]] : []),
         ...(m.liquidity_usd ? [["Money in the pool", money(m.liquidity_usd)]] : []), ...(m.signal_age_sec != null ? [["Bought how long after the signal", duration(m.signal_age_sec)]] : []),
-        ...(m.token_mint ? [["Token", token(m.token_mint)]] : []), ...(whales.length ? [["Copied whales", el("span", {}, ...whales)]] : [])];
+        ...(m.token_mint ? [["Token", token(m.token_mint, chain)]] : []), ...(whales.length ? [["Copied whales", el("span", {}, ...whales)]] : [])];
     },
   },
   whales: {
-    title: "Whales", help: "Large Solana wallets the bot has watched, and how good they look. Only wallets with a trust score of 0 or more can be copied.",
-    search: "Search wallet or token", archive: true, filters: [["all", "All"], ["proven", "Proven"], ["losing", "Losing"], ["bots", "Bots"]],
+    title: "Whales", help: "Large wallets the bot has watched on each blockchain, and how good they look. Only wallets with a trust score of 0 or more can be copied.",
+    search: "Search wallet or token", archive: true, filters: [["all", "All"], ["proven", "Proven"], ["losing", "Losing"], ["bots", "Bots"], ...ON_CHAIN],
     cols: [
-      ["Wallet", (w) => wallet(w.wallet_address)], ["Type", whaleKind], ["Trust score", (w) => Number(w.trust_score).toFixed(1), "trust_score", "n"],
+      ["Wallet", (w) => wallet(w.wallet_address, w.chain)], ["Chain", chainName], ["Type", whaleKind], ["Trust score", (w) => Number(w.trust_score).toFixed(1), "trust_score", "n"],
       ["Est. profit", (w) => gain(w.estimated_pnl_usd), "estimated_pnl_usd", "n"], ["Finished trades", (w) => count(w.completed_roundtrips), "completed_roundtrips", "n"],
       ["Won", (w) => count(w.winning_roundtrips), "winning_roundtrips", "n"], ["Bought in total", (w) => money(w.total_buy_volume_usd), "total_buy_volume_usd", "n"],
       ["Usually holds", (w) => (w.completed_roundtrips ? duration(w.avg_hold_seconds) : "–"), "avg_hold_seconds", "n"], ["Swaps seen", (w) => count(w.observed_swaps_count), "observed_swaps_count", "n"],
@@ -454,15 +481,15 @@ const VIEWS = {
   },
   holdings: {
     title: "Whale holdings", help: "What each whale is still holding, per token, based on the trades the bot saw. Swaps under $500 are not tracked.",
-    search: "Search wallet or token address", archive: true, filters: [["open", "Still holding"], ["all", "All"]],
+    search: "Search wallet or token address", archive: true, filters: [["open", "Still holding"], ["all", "All"], ...ON_CHAIN],
     cols: [
-      ["Wallet", (l) => wallet(l.wallet_address)], ["Token", (l) => token(l.token_mint)], ["Paid for what is left", (l) => money(l.open_cost_usd), "open_cost_usd", "n"],
+      ["Wallet", (l) => wallet(l.wallet_address, l.chain)], ["Chain", chainName], ["Token", (l) => token(l.token_mint, l.chain)], ["Paid for what is left", (l) => money(l.open_cost_usd), "open_cost_usd", "n"],
       ["Tokens held", (l) => Number(l.open_tokens).toLocaleString("en-US", { maximumSignificantDigits: 5 }), null, "n"], ["Profit taken so far", (l) => gain(l.realized_pnl_usd), "realized_pnl_usd", "n"],
       ["First bought", (l) => date(l.opened_at), "opened_at"], ["Last trade", (l) => date(l.last_swap_at), "last_swap_at"], ["Price", (l) => (l.price_missing_since ? `Missing since ${date(l.price_missing_since)}` : l.last_marked_at ? `Checked ${date(l.last_marked_at)}` : "–")],
     ],
   },
   runs: {
-    title: "Bot log", help: "What the bot did each time it woke up, every 3 minutes. “Problems” shows failed runs and warnings.",
+    title: "Bot log", help: "What the bot did each time it woke up, every 3 minutes (BNB Chain, Base and Ethereum every 6). “Problems” shows failed runs and warnings.",
     search: "Search the notes", archive: true, filters: [...STRATS, ["traded", "Bought or sold"], ["problems", "Problems"]],
     cols: [
       ["Time", (x) => date(x.ran_at), "ran_at"], ["Strategy", (x) => strategy(x.strategy_key)],
@@ -588,6 +615,9 @@ async function refresh() {
     if (r.status === 401) return showGate("This link is not valid. Check that you copied all of it.");
     if (!r.ok) throw new Error(String(r.status));
     data = await r.json();
+    const order = Object.keys(NAMES);
+    data.strategies = data.strategies.filter((x) => NAMES[x.key]).sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    data.trades = data.trades.filter((x) => NAMES[x.key]);
     await Promise.all([loadBtc(), loadHoldings()]);
     const first = $("app").hidden;
     $("gate").hidden = true; $("app").hidden = false;

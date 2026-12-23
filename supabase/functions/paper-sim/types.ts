@@ -1,4 +1,4 @@
-export type MarketType = "binance_spot" | "solana_dex";
+export type MarketType = "binance_spot" | "solana_dex" | "bsc_dex" | "base_dex" | "eth_dex";
 export type PositionStatus = "open" | "closed";
 
 export interface Candle {
@@ -83,7 +83,7 @@ export interface EngineConfig {
   maxHoldHours: number;
 }
 
-export interface SolanaSwap {
+export interface DexSwap {
   txHash: string;
   blockNumber: number;
   timestampMs: number;
@@ -96,7 +96,7 @@ export interface SolanaSwap {
   poolAddress: string;
 }
 
-export interface SolanaTokenSnapshot {
+export interface TokenSnapshot {
   tokenMint: string;
   baseSymbol: string;
   tokenName: string;
@@ -109,7 +109,8 @@ export interface SolanaTokenSnapshot {
   sellsH1: number;
   priceChangeH1Pct: number;
   ageMinutes: number;
-  feeRate: number;
+  /** Null where the snapshot cannot tell; the caller then works it out from the pool. */
+  feeRate: number | null;
   positionSymbol: string;
 }
 
@@ -150,6 +151,8 @@ export interface RecentTrade {
 
 export interface CycleResult {
   portfolio: PortfolioState;
+  /** Blockchain the whales and lots belong to. */
+  chain?: string;
   updates: Position[];
   inserts: Position[];
   whales: WhaleProfile[];

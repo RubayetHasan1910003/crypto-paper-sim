@@ -1,5 +1,5 @@
 import { errorText, fetchJson } from "./http.ts";
-import type { CycleResult, PortfolioState, Position, RecentTrade, WhaleLot, WhaleProfile } from "./types.ts";
+import type { CycleResult, MarketType, PortfolioState, Position, RecentTrade, WhaleLot, WhaleProfile } from "./types.ts";
 
 type Row = Record<string, unknown>;
 const num = (v: unknown): number => Number(v ?? 0);
@@ -86,32 +86,32 @@ export class SupabaseDb {
     }));
   }
 
-  async getWhaleWallets(addresses: string[]): Promise<Map<string, WhaleProfile>> {
-    const rows = await this.selectByWallet("sim_whale_wallets", addresses, "");
+  async getWhaleWallets(chain: string, addresses: string[]): Promise<Map<string, WhaleProfile>> {
+    const rows = await this.selectByWallet("sim_whale_wallets", chain, addresses, "");
     return new Map(rows.map((r) => [String(r.wallet_address), toWhale(r)]));
   }
 
-  async getWhaleLots(addresses: string[], mints: string[]): Promise<WhaleLot[]> {
+  async getWhaleLots(chain: string, addresses: string[], mints: string[]): Promise<WhaleLot[]> {
     if (!mints.length) return [];
-    return (await this.selectByWallet("sim_whale_lots", addresses, `&token_mint=in.(${mints.join(",")})`)).map(toLot);
+    return (await this.selectByWallet("sim_whale_lots", chain, addresses, `&token_mint=in.(${mints.join(",")})`)).map(toLot);
   }
 
   /** Open lots that have waited longest for a price check. */
-  async getLotsToMark(limit: number): Promise<WhaleLot[]> {
+  async getLotsToMark(chain: string, limit: number): Promise<WhaleLot[]> {
     const rows = await this.select(
-      `sim_whale_lots?open_tokens=gt.0&select=*&order=last_marked_at.asc.nullsfirst&limit=${limit}`,
+      `sim_whale_lots?chain=eq.${chain}&open_tokens=gt.0&select=*&order=last_marked_at.asc.nullsfirst&limit=${limit}`,
     );
     return rows.map(toLot);
   }
 
-  private async selectByWallet(table: string, addresses: string[], extra: string): Promise<Row[]> {
+  private async selectByWallet(table: string, chain: string, addresses: string[], extra: string): Promise<Row[]> {
     const unique = [...new Set(addresses.filter(Boolean))];
     const out: Row[] = [];
     const chunks: string[][] = [];
     for (let i = 0; i < unique.length; i += 50) chunks.push(unique.slice(i, i + 50));
     for (let i = 0; i < chunks.length; i += 4) {
       const parts = await Promise.all(
-        chunks.slice(i, i + 4).map((c) => this.select(`${table}?wallet_address=in.(${c.join(",")})${extra}&select=*`)),
+        chunks.slice(i, i + 4).map((c) => this.select(`${table}?chain=eq.${chain}&wallet_address=in.(${c.join(",")})${extra}&select=*`)),
       );
       out.push(...parts.flat());
     }
@@ -124,7 +124,7 @@ function toPosition(r: Row): Position {
     id: num(r.id),
     portfolio_id: num(r.portfolio_id),
     strategy_key: String(r.strategy_key),
-    market: r.market === "solana_dex" ? "solana_dex" : "binance_spot",
+    market: String(r.market) as MarketType,
     symbol: String(r.symbol),
     status: r.status === "closed" ? "closed" : "open",
     quantity: num(r.quantity),

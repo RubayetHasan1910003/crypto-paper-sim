@@ -57,10 +57,10 @@ export class FakeDb {
   listRecentTrades() {
     return Promise.resolve(this.positions.map(({ symbol, signal_key, closed_at }) => ({ symbol, signal_key, closed_at })));
   }
-  getWhaleWallets(a: string[]) {
+  getWhaleWallets(_chain: string, a: string[]) {
     return Promise.resolve(new Map([...this.whales].filter(([k]) => a.includes(k)).map(([k, v]) => [k, structuredClone(v)])));
   }
-  getWhaleLots(a: string[], m: string[]) {
+  getWhaleLots(_chain: string, a: string[], m: string[]) {
     return Promise.resolve(
       structuredClone([...this.lots.values()].filter((l) => a.includes(l.wallet_address) && m.includes(l.token_mint))),
     );

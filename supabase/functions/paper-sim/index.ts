@@ -1,8 +1,19 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { runBinanceMomentum } from "./binance.ts";
+import { runBinanceMomentum, runStocksMomentum } from "./binance.ts";
 import { SupabaseDb } from "./db.ts";
+import { runBaseWhaleCopy, runBnbWhaleCopy, runEthWhaleCopy, runSolanaWhaleCopy } from "./dex.ts";
 import { errorText } from "./http.ts";
-import { runSolanaWhaleCopy } from "./solana.ts";
+
+const STRATEGIES: Record<string, (db: SupabaseDb) => Promise<string>> = {
+  binance_momentum_15m: runBinanceMomentum,
+  bstocks_momentum_15m: runStocksMomentum,
+  solana_whale_copy: runSolanaWhaleCopy,
+  bnb_whale_copy: runBnbWhaleCopy,
+  base_whale_copy: runBaseWhaleCopy,
+  eth_whale_copy: runEthWhaleCopy,
+};
+/** What a call without a list runs, as the first version of the schedule did. */
+const DEFAULT_RUN = ["binance_momentum_15m", "solana_whale_copy"];
 
 function resolveSupabaseAdminKey(): string {
   const rawSecretMap = Deno.env.get("SUPABASE_SECRET_KEYS");
@@ -31,14 +42,16 @@ Deno.serve(async (req: Request) => {
   const db = new SupabaseDb(supabaseUrl, serviceKey);
   if (!(await db.verifyCronToken(req.headers.get("x-cron-token") ?? ""))) return reply(401, { error: "Unauthorized" });
 
+  const body = (await req.json().catch(() => null)) as { strategies?: unknown } | null;
+  const wanted = Array.isArray(body?.strategies) ? body.strategies.map(String) : DEFAULT_RUN;
+  const unknown = wanted.filter((key) => !Object.hasOwn(STRATEGIES, key));
+  if (unknown.length) return reply(400, { error: `Unknown strategies: ${unknown.join(", ").slice(0, 200)}` });
+
   const results: Record<string, string> = {};
   let ok = true;
-  for (const [key, run] of [
-    ["binance_momentum_15m", runBinanceMomentum],
-    ["solana_whale_copy", runSolanaWhaleCopy],
-  ] as const) {
+  for (const key of wanted) {
     try {
-      results[key] = await run(db);
+      results[key] = await STRATEGIES[key](db);
     } catch (err) {
       ok = false;
       results[key] = `ERROR: ${errorText(err)}`;

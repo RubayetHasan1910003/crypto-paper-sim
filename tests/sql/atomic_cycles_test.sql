@@ -1,4 +1,4 @@
--- Run after migrations 001, 002, 004 and 006 on a throwaway database. Any failure raises and stops.
+-- Run after all migrations except 003 on a throwaway database. Any failure raises and stops.
 do $$
 declare
   k constant text := 'binance_momentum_15m';
@@ -65,7 +65,7 @@ begin
 
   failed := false;
   begin
-    perform private.sim_start_new_epoch('epoch1');
+    perform private.sim_start_new_epoch(k, 'epoch1');
   exception when raise_exception then failed := true;
   end;
   assert failed, 'no new epoch while trades are open';
@@ -97,13 +97,25 @@ begin
     'run', '{"scanned_count":1,"opened_count":0,"closed_count":0,"equity_usd":500,"summary":"s"}'::jsonb));
   assert (select count(*) from public.sim_equity_daily where btc_close_usd = 90000) = 2, 'both strategies get the BTC benchmark';
 
+  -- The same address on two chains is two whales, and only the archived book's chain is reset.
+  tok := (public.sim_acquire_lease('eth_whale_copy') ->> 'lease_token')::uuid;
+  perform public.sim_commit_cycle('eth_whale_copy', tok, jsonb_build_object('chain', 'eth',
+    'whales', '[{"wallet_address":"w","observed_swaps_count":1,"completed_roundtrips":0,"winning_roundtrips":0,"estimated_pnl_usd":0,"total_buy_volume_usd":9,"avg_hold_seconds":0,"is_flagged_mev_or_wash":false,"trust_score":7,"last_seen_at":"2026-12-23T00:00:00Z"}]'::jsonb,
+    'lots', '[{"wallet_address":"w","token_mint":"m","open_tokens":1,"open_cost_usd":1,"bought_tokens":1,"realized_pnl_usd":0,"last_swap_at":"2026-12-23T00:00:00Z"}]'::jsonb,
+    'portfolio', '{"cash_usd":500,"realized_pnl_usd":0,"total_fees_usd":0,"wins_count":0,"losses_count":0}'::jsonb,
+    'run', '{"scanned_count":1,"opened_count":0,"closed_count":0,"equity_usd":500,"summary":"s"}'::jsonb));
   insert into public.sim_whale_wallets (wallet_address) values ('w');
-  perform private.sim_start_new_epoch('epoch1');
+  assert (select count(*) from public.sim_whale_wallets where wallet_address = 'w') = 2, 'chains do not collide';
+  perform private.sim_start_new_epoch(k, 'epoch1');
+  perform private.sim_start_new_epoch('solana_whale_copy', 'epoch1');
   assert (select cash_usd from public.sim_portfolios where strategy_key = k) = 500, 'fresh books';
   assert (select cash_usd from public.sim_portfolios where strategy_key = k || '__epoch1') = 505, 'old books kept';
   assert (select count(*) from public.sim_positions where strategy_key = k || '__epoch1') = 1, 'old trades kept';
   assert (select count(*) from private.sim_whale_wallets__epoch1) = 1, 'old reputations kept';
-  assert not exists (select 1 from public.sim_whale_wallets), 'reputations restart';
+  assert not exists (select 1 from public.sim_whale_wallets where chain = 'solana'), 'reputations restart';
+  assert (select trust_score from public.sim_whale_wallets where chain = 'eth') = 7 and exists (select 1 from public.sim_whale_lots where chain = 'eth'), 'other chains are untouched';
+  perform private.sim_start_new_epoch('eth_whale_copy', 'epoch1');
+  assert (select count(*) from private.sim_whale_wallets__epoch1) = 2, 'a second chain joins the same archive';
   assert not has_function_privilege('anon', 'public.sim_commit_cycle(text,uuid,jsonb)', 'execute'), 'anon cannot commit';
   assert has_function_privilege('service_role', 'public.sim_commit_cycle(text,uuid,jsonb)', 'execute'), 'service role can';
 end $$;

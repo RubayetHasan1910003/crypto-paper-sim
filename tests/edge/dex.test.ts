@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { dexFeeRate, makeDexQuote, runSolanaWhaleCopy, SOLANA_KEY } from "../../supabase/functions/paper-sim/solana.ts";
-import type { SolanaSwap, WhaleLot, WhaleProfile } from "../../supabase/functions/paper-sim/types.ts";
+import { SOLANA } from "../../supabase/functions/paper-sim/chains.ts";
+import { dexFeeRate, makeDexQuote, runSolanaWhaleCopy } from "../../supabase/functions/paper-sim/dex.ts";
+import type { DexSwap, WhaleLot, WhaleProfile } from "../../supabase/functions/paper-sim/types.ts";
 import { profileSwaps } from "../../supabase/functions/paper-sim/whales.ts";
 import { clock, FakeDb, MINT, mockApi, T0, WSOL } from "./helpers.ts";
 
@@ -34,7 +35,7 @@ const holdX = () =>
   });
 
 beforeEach(() => {
-  db = new FakeDb(SOLANA_KEY);
+  db = new FakeDb(SOLANA.strategyKey);
   clock.now = T0;
   pair = makePair();
   poolState = 503;
@@ -127,7 +128,7 @@ test("throttling is waited out, but only within the time budget", async () => {
   await runSolanaWhaleCopy(db.asDb());
   assert.equal(db.positions.length, 1);
 
-  db = new FakeDb(SOLANA_KEY);
+  db = new FakeDb(SOLANA.strategyKey);
   blocked = Infinity;
   waited = 0;
   await runSolanaWhaleCopy(db.asDb());
@@ -214,7 +215,7 @@ test("sells between $500 and $1,000 are seen, so a winner is not booked as a los
   assert.deepEqual([w.completed_roundtrips, w.winning_roundtrips], [1, 1]);
 });
 
-const swap = (side: "buy" | "sell", t: number, amount: number): SolanaSwap => ({
+const swap = (side: "buy" | "sell", t: number, amount: number): DexSwap => ({
   txHash: `${side}${t}`, blockNumber: t, timestampMs: t, walletAddress: "K", side, tokenMint: MINT,
   tokenAmount: amount, tokenPriceUsd: 700, volumeUsd: amount * 700, poolAddress: "P",
 });

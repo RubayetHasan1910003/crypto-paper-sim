@@ -1,3 +1,4 @@
+import { BASE, BNB_CHAIN, type Chain, ETHEREUM, evmPoolFee, isNotACoin, normAddress, SOLANA } from "./chains.ts";
 import { runCycle } from "./cycle.ts";
 import type { Lease, SupabaseDb } from "./db.ts";
 import { applyQuote, closePosition, computeEquity, handleMissingData, openPosition, round4, signedUsd } from "./engine.ts";
@@ -8,15 +9,14 @@ import type {
   EngineConfig,
   EntrySignal,
   Position,
-  SolanaSwap,
-  SolanaTokenSnapshot,
+  DexSwap,
+  TokenSnapshot,
   WhaleLot,
   WhaleProfile,
 } from "./types.ts";
 import { isProvenWhale, lotKey, markOpenLot, markVanishedLot, profileSwaps } from "./whales.ts";
 
-export const SOLANA_KEY = "solana_whale_copy";
-export const SOLANA_CFG: EngineConfig = {
+export const DEX_CFG: EngineConfig = {
   feeRate: 0.003,
   slippageBps: 35.0,
   maxPositionPct: 0.15,
@@ -25,7 +25,7 @@ export const SOLANA_CFG: EngineConfig = {
   maxHoldHours: 24.0,
 };
 
-const GECKO = "https://api.geckoterminal.com/api/v2/networks/solana";
+const GECKO = "https://api.geckoterminal.com/api/v2/networks";
 const GECKO_PACE_MS = 1700;
 /** GeckoTerminal throttles in bursts and sends no useful Retry-After. */
 const GECKO_WAITS_MS = [5000, 10_000, 15_000];
@@ -40,17 +40,10 @@ const SIGNAL_WINDOW_MS = 20 * 60_000;
 const TYPICAL_TRADE_USD = 75;
 /** Skip pools where simply getting in and out costs more than this. */
 const MAX_ROUNDTRIP_COST_PCT = 3.5;
+/** Tokens that take more than this from every transfer are refused. */
+const MAX_TOKEN_TAX = 0.01;
 const WSOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-
-const SOLANA_QUOTE_MINTS = new Set([
-  WSOL,
-  USDC,
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
-  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
-  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",
-]);
 
 // PumpSwap total fee % per side by market cap (price x 1bn tokens), from https://pump.fun/docs/fees
 // (read 2026-12-23). First table: pools paired with SOL; second: pools paired with USDC.
@@ -72,12 +65,12 @@ const PUMPSWAP_USD_TIERS: ReadonlyArray<readonly [number, number]> = [
 const PUMPSWAP_CUSTOM_PAIR_FEE = 0.003;
 
 /**
- * Swap fee per side. PumpSwap pools are all treated as "canonical" (the dearer case) because the
+ * Solana swap fee per side. PumpSwap pools are all treated as "canonical" (the dearer case) because the
  * public feeds do not say. Orca and Meteora fees vary per pool; 0.30% there is an assumption.
  */
 export function dexFeeRate(dexId: string, priceUsd: number, priceNative: number, quoteMint: string): number {
   if (dexId === "raydium") return 0.0025;
-  if (dexId !== "pumpswap") return SOLANA_CFG.feeRate;
+  if (dexId !== "pumpswap") return DEX_CFG.feeRate;
   if (quoteMint !== WSOL && quoteMint !== USDC) return PUMPSWAP_CUSTOM_PAIR_FEE;
   const [tiers, cap] = quoteMint === WSOL && priceNative > 0
     ? [PUMPSWAP_SOL_TIERS, priceNative * 1e9]
@@ -95,12 +88,15 @@ export function makeDexQuote(symbol: string, priceUsd: number, liqUsd: number, s
 }
 
 export function roundtripCostPct(q: BookQuote, feeRate: number): number {
-  const slip = SOLANA_CFG.slippageBps / 10000;
+  const slip = DEX_CFG.slippageBps / 10000;
   const kept = (q.bidPrice * (1 - slip) * (1 - feeRate)) / (q.askPrice * (1 + slip) * (1 + feeRate));
   return (1 - kept) * 100;
 }
 
-function passesSafety(s: SolanaTokenSnapshot): boolean {
+const isTradable = (chain: Chain, s: TokenSnapshot | undefined): boolean =>
+  s !== undefined && passesSafety(s) && (chain.id === "solana" || !isNotACoin(s.baseSymbol));
+
+function passesSafety(s: TokenSnapshot): boolean {
   if ((s.liquidityUsd ?? 0) < 35_000) return false;
   if (s.ageMinutes < 45.0) return false;
   if (s.buysH1 < 15 || s.sellsH1 < 8) return false;
@@ -113,24 +109,29 @@ const obj = (v: unknown): Row => (v as Row) ?? {};
 
 /** Adds to `answered` every token the provider replied about, whether or not it still lists it. */
 async function fetchSnapshots(
+  chain: Chain,
   mints: string[],
   nowMs: number,
   answered: Set<string>,
-): Promise<Map<string, SolanaTokenSnapshot>> {
-  const unique = [...new Set(mints.filter((m) => m && !SOLANA_QUOTE_MINTS.has(m)))];
-  const out = new Map<string, SolanaTokenSnapshot>();
+): Promise<Map<string, TokenSnapshot>> {
+  const unique = [...new Set(mints.filter((m) => m && !chain.quoteTokens.has(m)))];
+  const out = new Map<string, TokenSnapshot>();
   const liquidity = (p: Row): number | null => {
     const v = obj(p.liquidity).usd;
     return v == null ? null : Number(v);
   };
   for (let i = 0; i < unique.length; i += 25) {
     const chunk = new Set(unique.slice(i, i + 25));
-    const data = obj(await fetchJsonRetry(`https://api.dexscreener.com/latest/dex/tokens/${[...chunk].join(",")}`));
+    const list = [...chunk].join(",");
+    // The first endpoint mixes all chains and caps the number of pools, so it only suits Solana mints.
+    const pairs = chain.id === "solana"
+      ? obj(await fetchJsonRetry(`https://api.dexscreener.com/latest/dex/tokens/${list}`)).pairs
+      : await fetchJsonRetry(`https://api.dexscreener.com/tokens/v1/${chain.dexscreener}/${list}`);
     for (const m of chunk) answered.add(m);
     const best = new Map<string, Row>();
-    for (const pair of (data.pairs as Row[] | null) ?? []) {
-      const mint = String(obj(pair.baseToken).address ?? "");
-      if (pair.chainId !== "solana" || !chunk.has(mint) || !(Number(pair.priceUsd) > 0)) continue;
+    for (const pair of (pairs as Row[] | null) ?? []) {
+      const mint = normAddress(chain, String(obj(pair.baseToken).address ?? ""));
+      if (pair.chainId !== chain.dexscreener || !chunk.has(mint) || !(Number(pair.priceUsd) > 0)) continue;
       const prev = best.get(mint);
       if (!prev || (liquidity(pair) ?? -1) > (liquidity(prev) ?? -1)) best.set(mint, pair);
     }
@@ -145,7 +146,7 @@ async function fetchSnapshots(
         tokenMint: mint,
         baseSymbol: String(tok.symbol ?? "SPL"),
         tokenName: String(tok.name ?? ""),
-        poolAddress: String(pair.pairAddress ?? ""),
+        poolAddress: normAddress(chain, String(pair.pairAddress ?? "")),
         dexId,
         priceUsd,
         liquidityUsd: liquidity(pair),
@@ -154,8 +155,10 @@ async function fetchSnapshots(
         priceChangeH1Pct: Number(obj(pair.priceChange).h1 ?? 0),
         // Unknown age counts as brand new, so the safety check rejects it.
         ageMinutes: created > 0 ? Math.max(0, (nowMs - created) / 60000.0) : 0,
-        feeRate: dexFeeRate(dexId, priceUsd, Number(pair.priceNative ?? 0), String(obj(pair.quoteToken).address ?? "")),
-        positionSymbol: `${ticker}:${mint.slice(0, 6)}`,
+        feeRate: chain.id === "solana"
+          ? dexFeeRate(dexId, priceUsd, Number(pair.priceNative ?? 0), String(obj(pair.quoteToken).address ?? ""))
+          : null,
+        positionSymbol: `${ticker}:${mint.slice(0, chain.id === "solana" ? 6 : 8)}`,
       });
     }
   }
@@ -166,24 +169,25 @@ interface TrendingPool {
   poolAddress: string;
   tokenMint: string;
   name: string;
+  dexId: string;
 }
 
-const geckoGet = (path: string, deadlineMs: number): Promise<unknown> =>
-  fetchJsonRetry(`${GECKO}/${path}`, GECKO_WAITS_MS, deadlineMs);
+const geckoGet = (chain: Chain, path: string, deadlineMs: number): Promise<unknown> =>
+  fetchJsonRetry(`${GECKO}/${chain.gecko}/${path}`, GECKO_WAITS_MS, deadlineMs);
 
-async function fetchTrendingPools(deadlineMs: number): Promise<TrendingPool[]> {
-  const payload = obj(await geckoGet("trending_pools?page=1", deadlineMs));
+async function fetchTrendingPools(chain: Chain, deadlineMs: number): Promise<TrendingPool[]> {
+  const payload = obj(await geckoGet(chain, "trending_pools?page=1", deadlineMs));
   const pools: TrendingPool[] = [];
   for (const item of (payload.data as Row[] | null) ?? []) {
     const attrs = obj(item.attributes);
     const rels = obj(item.relationships);
     const mints = [rels.base_token, rels.quote_token]
       .map((t) => String(obj(obj(t).data).id ?? ""))
-      .map((id) => (id.startsWith("solana_") ? id.slice(7) : ""));
-    const tokenMint = mints.find((m) => m && !SOLANA_QUOTE_MINTS.has(m)) ?? "";
-    const poolAddress = String(attrs.address ?? "");
+      .map((id) => (id.startsWith(`${chain.gecko}_`) ? normAddress(chain, id.slice(chain.gecko.length + 1)) : ""));
+    const tokenMint = mints.find((m) => m && !chain.quoteTokens.has(m)) ?? "";
+    const poolAddress = normAddress(chain, String(attrs.address ?? ""));
     if (poolAddress && tokenMint && Number(attrs.reserve_in_usd ?? 0) >= 25_000) {
-      pools.push({ poolAddress, tokenMint, name: String(attrs.name ?? "SPL") });
+      pools.push({ poolAddress, tokenMint, name: String(attrs.name ?? "SPL"), dexId: String(obj(obj(rels.dex).data).id ?? "") });
     }
     if (pools.length >= 10) break;
   }
@@ -192,6 +196,7 @@ async function fetchTrendingPools(deadlineMs: number): Promise<TrendingPool[]> {
 
 /** Second opinion on price and liquidity before believing a rug or a gap. */
 async function fetchPoolState(
+  chain: Chain,
   pool: string,
   mint: string,
   deadlineMs: number,
@@ -199,10 +204,10 @@ async function fetchPoolState(
   if (!pool) return null;
   try {
     await sleep(GECKO_PACE_MS);
-    const data = obj(obj(await geckoGet(`pools/${pool}`, deadlineMs)).data);
+    const data = obj(obj(await geckoGet(chain, `pools/${pool}`, deadlineMs)).data);
     const attrs = obj(data.attributes);
     const baseId = String(obj(obj(obj(data.relationships).base_token).data).id ?? "");
-    const priceUsd = Number(baseId === `solana_${mint}` ? attrs.base_token_price_usd : attrs.quote_token_price_usd);
+    const priceUsd = Number(normAddress(chain, baseId) === `${chain.gecko}_${mint}` ? attrs.base_token_price_usd : attrs.quote_token_price_usd);
     if (!(priceUsd > 0) || attrs.reserve_in_usd == null) return null;
     return { priceUsd, liquidityUsd: Number(attrs.reserve_in_usd) };
   } catch {
@@ -210,20 +215,20 @@ async function fetchPoolState(
   }
 }
 
-async function fetchPoolSwaps(pool: string, mint: string, minUsd: number, deadlineMs: number): Promise<SolanaSwap[]> {
+async function fetchPoolSwaps(chain: Chain, pool: string, mint: string, minUsd: number, deadlineMs: number): Promise<DexSwap[]> {
   await sleep(GECKO_PACE_MS);
-  const data = obj(await geckoGet(`pools/${pool}/trades?trade_volume_in_usd_greater_than=${minUsd}`, deadlineMs));
-  const swaps: SolanaSwap[] = [];
+  const data = obj(await geckoGet(chain, `pools/${pool}/trades?trade_volume_in_usd_greater_than=${minUsd}`, deadlineMs));
+  const swaps: DexSwap[] = [];
   for (const row of (data.data as Row[] | null) ?? []) {
     const a = obj(row.attributes);
     if (a.is_anomalous === true) continue;
-    const isBuy = String(a.to_token_address ?? "") === mint;
-    if (!isBuy && String(a.from_token_address ?? "") !== mint) continue;
-    const swap: SolanaSwap = {
+    const isBuy = normAddress(chain, String(a.to_token_address ?? "")) === mint;
+    if (!isBuy && normAddress(chain, String(a.from_token_address ?? "")) !== mint) continue;
+    const swap: DexSwap = {
       txHash: String(a.tx_hash ?? "").trim(),
       blockNumber: Number(a.block_number ?? 0),
       timestampMs: Date.parse(String(a.block_timestamp ?? "")),
-      walletAddress: String(a.tx_from_address ?? "").trim(),
+      walletAddress: normAddress(chain, String(a.tx_from_address ?? "").trim()),
       side: isBuy ? "buy" : "sell",
       tokenMint: mint,
       tokenAmount: Number((isBuy ? a.to_token_amount : a.from_token_amount) ?? 0),
@@ -240,7 +245,7 @@ async function fetchPoolSwaps(pool: string, mint: string, minUsd: number, deadli
 }
 
 /** Sells after `nowMs`, when the price was read, wait for the next run: filling them now would use a price from before the sale. */
-export function findWhaleSeller(pos: Position, swaps: SolanaSwap[], nowMs: number): string | null {
+export function findWhaleSeller(pos: Position, swaps: DexSwap[], nowMs: number): string | null {
   const tracked = new Set((pos.signal_meta.copied_whales as string[] | undefined) ?? []);
   const openedMs = Date.parse(pos.opened_at);
   const sold = new Map<string, number>();
@@ -255,14 +260,16 @@ export function findWhaleSeller(pos: Position, swaps: SolanaSwap[], nowMs: numbe
 
 /** Only buys made after `ignoreBeforeMs` (our last exit from this token) can justify a new entry. */
 export function evaluateWhaleEntry(
-  snap: SolanaTokenSnapshot,
+  chain: Chain,
+  snap: TokenSnapshot,
   pool: TrendingPool,
-  swaps: SolanaSwap[],
+  swaps: DexSwap[],
   profiles: Map<string, WhaleProfile>,
   nowMs: number,
   ignoreBeforeMs: number,
+  feeRate: number,
 ): EntrySignal | null {
-  const buys = new Map<string, SolanaSwap[]>();
+  const buys = new Map<string, DexSwap[]>();
   const sellers = new Set<string>();
   let buySum = 0;
   let sellSum = 0;
@@ -302,12 +309,12 @@ export function evaluateWhaleEntry(
   const tag = proven >= 1 ? "proven-whale" : `${conviction.length}-whale-cluster`;
   return {
     symbol: snap.positionSymbol,
-    market: "solana_dex",
+    market: chain.market,
     signalKey: `${snap.tokenMint}:${latest.txHash}`,
     trailPct: 14.0,
     takeProfitPct: 80.0,
-    feeRate: snap.feeRate,
-    reason: `Solana ${tag} bought $${Math.round(clusterUsd).toLocaleString("en-US")} in 20m | liq $${Math.round(liq).toLocaleString("en-US")} | TP +80% / trail 14%`,
+    feeRate,
+    reason: `${chain.label} ${tag} bought $${Math.round(clusterUsd).toLocaleString("en-US")} in 20m | liq $${Math.round(liq).toLocaleString("en-US")} | TP +80% / trail 14%`,
     score: round4(clusterUsd / 500.0 + proven * 15.0 + conviction[0].trust),
     meta: {
       token_mint: snap.tokenMint,
@@ -317,7 +324,7 @@ export function evaluateWhaleEntry(
       // The deepest pool, which set our price, fee and safety check.
       price_pool_address: snap.poolAddress,
       dex_id: snap.dexId,
-      fee_rate: snap.feeRate,
+      fee_rate: feeRate,
       liquidity_usd: round4(liq),
       whale_cluster_buy_usd: round4(clusterUsd),
       copied_whales: conviction.slice(0, 5).map((c) => c.wallet),
@@ -328,7 +335,23 @@ export function evaluateWhaleEntry(
   };
 }
 
-async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
+/**
+ * Ethereum-style chains are full of tokens that can be bought but not sold, or that skim every transfer.
+ * Returns the tax to charge per side, or null when the token is unsafe or GoPlus cannot vouch for it.
+ * Pausing and blacklisting are not refused: established coins such as PEPE have them too.
+ */
+async function fetchTokenTax(chain: Chain, mint: string): Promise<number | null> {
+  const answer = obj(await fetchJsonRetry(
+    `https://api.gopluslabs.io/api/v1/token_security/${chain.goplus}?contract_addresses=${mint}`,
+  ));
+  const info = obj(obj(answer.result)[mint]);
+  const tax = (v: unknown): number => (v == null || v === "" ? NaN : Number(v));
+  const worst = Math.max(tax(info.buy_tax), tax(info.sell_tax));
+  if (info.is_honeypot !== "0" || info.cannot_sell_all === "1" || info.cannot_buy === "1") return null;
+  return worst <= MAX_TOKEN_TAX ? worst : null;
+}
+
+async function decide(chain: Chain, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
   const nowMs = Date.now();
   const geckoDeadline = nowMs + GECKO_BUDGET_MS;
   const notes: string[] = [];
@@ -342,19 +365,19 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   };
 
   // Losing the discovery feed must not stop the exit checks below.
-  const openPositions = await db.listOpenPositions(SOLANA_KEY);
-  const trending = await attempt("trending feed", [] as TrendingPool[], () => fetchTrendingPools(geckoDeadline));
-  const lotsToMark = await db.getLotsToMark(200);
+  const openPositions = await db.listOpenPositions(chain.strategyKey);
+  const trending = await attempt("trending feed", [] as TrendingPool[], () => fetchTrendingPools(chain, geckoDeadline));
+  const lotsToMark = await db.getLotsToMark(chain.id, 200);
   const markMints = [...new Set(lotsToMark.map((l) => l.token_mint))].slice(0, 25);
   const mintOf = (p: Position) => String(p.signal_meta.token_mint ?? "");
   const answered = new Set<string>();
-  const snapshots = await attempt("DexScreener", new Map<string, SolanaTokenSnapshot>(), () =>
-    fetchSnapshots([...openPositions.map(mintOf), ...trending.map((p) => p.tokenMint)], nowMs, answered));
-  const markSnapshots = await attempt("lot prices", new Map<string, SolanaTokenSnapshot>(), () =>
-    fetchSnapshots(markMints.filter((m) => !snapshots.has(m)), nowMs, answered));
+  const snapshots = await attempt("DexScreener", new Map<string, TokenSnapshot>(), () =>
+    fetchSnapshots(chain, [...openPositions.map(mintOf), ...trending.map((p) => p.tokenMint)], nowMs, answered));
+  const markSnapshots = await attempt("lot prices", new Map<string, TokenSnapshot>(), () =>
+    fetchSnapshots(chain, markMints.filter((m) => !snapshots.has(m)), nowMs, answered));
 
   const quotes = new Map<string, BookQuote>();
-  const swapsByPool = new Map<string, SolanaSwap[]>();
+  const swapsByPool = new Map<string, DexSwap[]>();
   const stillOpen: Position[] = [];
 
   for (const pos of openPositions) {
@@ -365,7 +388,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     let liq = snap?.liquidityUsd ?? null;
     if (!snap || liq === null || liq < RUG_LIQUIDITY_USD) {
       const pricePool = String(pos.signal_meta.price_pool_address ?? snap?.poolAddress ?? pool);
-      const second = await fetchPoolState(pricePool, mint, geckoDeadline);
+      const second = await fetchPoolState(chain, pricePool, mint, geckoDeadline);
       // One pool running dry is only a rug when DexScreener has answered. During its outage the
       // liquidity may simply sit in another pool, so treat that as "unknown" and look again next run.
       if (second && (second.liquidityUsd >= RUG_LIQUIDITY_USD || answered.has(mint))) {
@@ -376,18 +399,18 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
 
     let closed: boolean;
     if (!(price > 0) || liq === null) {
-      closed = handleMissingData(SOLANA_CFG, portfolio, pos, nowMs);
+      closed = handleMissingData(DEX_CFG, portfolio, pos, nowMs);
     } else {
-      const feeRate = snap?.feeRate ?? Number(pos.signal_meta.fee_rate ?? SOLANA_CFG.feeRate);
+      const feeRate = snap?.feeRate ?? Number(pos.signal_meta.fee_rate ?? DEX_CFG.feeRate);
       const quote = makeDexQuote(pos.symbol, price, liq, pos.quantity * price);
-      const fill = quote.bidPrice * (1 - SOLANA_CFG.slippageBps / 10000);
+      const fill = quote.bidPrice * (1 - DEX_CFG.slippageBps / 10000);
       quotes.set(pos.symbol, quote);
       if (liq < RUG_LIQUIDITY_USD) {
         closePosition(feeRate, portfolio, pos, Math.min(price * 0.70, fill), "liquidity_rug_guard", nowMs);
         closed = true;
       } else {
         if (pool && !swapsByPool.has(pool)) {
-          const swaps = await attempt(`whale watch ${pos.symbol}`, null, () => fetchPoolSwaps(pool, mint, MIN_TRACKED_SWAP_USD, geckoDeadline));
+          const swaps = await attempt(`whale watch ${pos.symbol}`, null, () => fetchPoolSwaps(chain, pool, mint, MIN_TRACKED_SWAP_USD, geckoDeadline));
           if (swaps) swapsByPool.set(pool, swaps);
         }
         const seller = findWhaleSeller(pos, swapsByPool.get(pool) ?? [], nowMs);
@@ -395,7 +418,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
           closePosition(feeRate, portfolio, pos, fill, `whale_exit(${seller})`, nowMs);
           closed = true;
         } else {
-          closed = applyQuote(SOLANA_CFG, portfolio, pos, quote, nowMs, { feeRate, raiseStop: true });
+          closed = applyQuote(DEX_CFG, portfolio, pos, quote, nowMs, { feeRate, raiseStop: true });
         }
       }
       pos.last_checked_at = new Date(nowMs).toISOString();
@@ -405,9 +428,9 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   }
 
   const inspected: TrendingPool[] = [];
-  for (const p of trending.filter((t) => snapshots.has(t.tokenMint) && passesSafety(snapshots.get(t.tokenMint)!)).slice(0, 4)) {
+  for (const p of trending.filter((t) => isTradable(chain, snapshots.get(t.tokenMint))).slice(0, 4)) {
     if (!swapsByPool.has(p.poolAddress)) {
-      const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(p.poolAddress, p.tokenMint, MIN_TRACKED_SWAP_USD, geckoDeadline));
+      const swaps = await attempt(`trades ${p.name}`, null, () => fetchPoolSwaps(chain, p.poolAddress, p.tokenMint, MIN_TRACKED_SWAP_USD, geckoDeadline));
       if (!swaps) break;
       swapsByPool.set(p.poolAddress, swaps);
     }
@@ -416,9 +439,9 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
 
   const markable = lotsToMark.filter((l) => markMints.includes(l.token_mint));
   const wallets = inspected.flatMap((p) => (swapsByPool.get(p.poolAddress) ?? []).map((s) => s.walletAddress));
-  const profiles = await db.getWhaleWallets([...wallets, ...markable.map((l) => l.wallet_address)]);
+  const profiles = await db.getWhaleWallets(chain.id, [...wallets, ...markable.map((l) => l.wallet_address)]);
   const lots = new Map<string, WhaleLot>();
-  for (const l of [...markable, ...(await db.getWhaleLots(wallets, inspected.map((p) => p.tokenMint)))]) {
+  for (const l of [...markable, ...(await db.getWhaleLots(chain.id, wallets, inspected.map((p) => p.tokenMint)))]) {
     lots.set(lotKey(l.wallet_address, l.token_mint), l);
   }
 
@@ -436,7 +459,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     touched.add(lot.wallet_address);
   }
 
-  const recent = await db.listRecentTrades(SOLANA_KEY, nowMs - 48 * 3600_000);
+  const recent = await db.listRecentTrades(chain.strategyKey, nowMs - 48 * 3600_000);
   const lastExit = new Map<string, number>();
   for (const t of [...recent, ...openPositions]) {
     if (t.closed_at) lastExit.set(t.symbol, Math.max(lastExit.get(t.symbol) ?? 0, Date.parse(t.closed_at)));
@@ -448,11 +471,24 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     const snap = snapshots.get(p.tokenMint)!;
     if (openSyms.has(snap.positionSymbol)) continue;
     const quote = makeDexQuote(snap.positionSymbol, snap.priceUsd, snap.liquidityUsd ?? 0);
-    const costPct = roundtripCostPct(quote, snap.feeRate);
-    if (costPct > MAX_ROUNDTRIP_COST_PCT) continue;
+    let feeRate = snap.feeRate ?? evmPoolFee(p.name, p.dexId) + chain.gasUsd / TYPICAL_TRADE_USD;
+    if (roundtripCostPct(quote, feeRate) > MAX_ROUNDTRIP_COST_PCT) continue;
     const exitMs = lastExit.get(snap.positionSymbol) ?? 0;
-    const sig = evaluateWhaleEntry(snap, p, swapsByPool.get(p.poolAddress) ?? [], profiles, nowMs, exitMs);
+    const evaluate = () =>
+      evaluateWhaleEntry(chain, snap, p, swapsByPool.get(p.poolAddress) ?? [], profiles, nowMs, exitMs, feeRate);
+    let sig = evaluate();
     if (!sig || traded.has(sig.signalKey)) continue;
+    if (chain.goplus) {
+      const tax = await attempt(`token check ${snap.positionSymbol}`, null, () => fetchTokenTax(chain, p.tokenMint));
+      if (tax === null) {
+        notes.push(`SKIP ${snap.positionSymbol} (token check failed)`);
+        continue;
+      }
+      feeRate += tax;
+      sig = evaluate()!;
+    }
+    const costPct = roundtripCostPct(quote, feeRate);
+    if (costPct > MAX_ROUNDTRIP_COST_PCT) continue;
     sig.meta.roundtrip_cost_pct = round4(costPct);
     quotes.set(snap.positionSymbol, quote);
     signals.push(sig);
@@ -462,7 +498,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   const opened: Position[] = [];
   for (const sig of signals) {
     const equity = computeEquity(portfolio, stillOpen, quotes);
-    const pos = openPosition(SOLANA_CFG, portfolio, sig, quotes.get(sig.symbol)!, equity, stillOpen, nowMs);
+    const pos = openPosition(DEX_CFG, portfolio, sig, quotes.get(sig.symbol)!, equity, stillOpen, nowMs);
     if (!pos) continue;
     opened.push(pos);
     stillOpen.push(pos);
@@ -474,6 +510,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
   const flagged = whales.filter((p) => p.is_flagged_mev_or_wash).length;
   return {
     portfolio,
+    chain: chain.id,
     updates: openPositions,
     inserts: opened,
     whales,
@@ -484,10 +521,15 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
       opened_count: opened.length,
       closed_count: openPositions.filter((p) => p.status === "closed").length,
       equity_usd: equity,
-      summary: `Scanned ${trending.length} Solana pools (${inspected.length} inspected, ${whales.length} whales updated, ${flagged} MEV/wash flagged) | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || "No qualified whale cluster entries this cycle"}`,
+      summary: `Scanned ${trending.length} ${chain.label} pools (${inspected.length} inspected, ${whales.length} whales updated, ${flagged} MEV/wash flagged) | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || "No qualified whale cluster entries this cycle"}`,
     },
   };
 }
 
-export const runSolanaWhaleCopy = (db: SupabaseDb): Promise<string> =>
-  runCycle(db, SOLANA_KEY, (lease) => decide(db, lease));
+const run = (chain: Chain) => (db: SupabaseDb): Promise<string> =>
+  runCycle(db, chain.strategyKey, (lease) => decide(chain, db, lease));
+
+export const runSolanaWhaleCopy = run(SOLANA);
+export const runBnbWhaleCopy = run(BNB_CHAIN);
+export const runBaseWhaleCopy = run(BASE);
+export const runEthWhaleCopy = run(ETHEREUM);

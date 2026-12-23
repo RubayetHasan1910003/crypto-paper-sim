@@ -12,8 +12,19 @@ import {
 import { errorText, fetchJson } from "./http.ts";
 import { atrWilder, ema, rsiWilder } from "./indicators.ts";
 import type { BookQuote, Candle, CycleResult, EngineConfig, EntrySignal, Position } from "./types.ts";
+import { COINS_SCANNED, CORE_COINS, CRYPTO_BASES, STOCK_SYMBOLS } from "./universe.ts";
+
+/** One $500 book: the same breakout rules on its own list of markets. */
+interface Book {
+  key: string;
+  cfg: EngineConfig;
+  /** What the run summary calls the things scanned. */
+  noun: string;
+  candidates: () => Promise<string[]>;
+}
 
 export const BINANCE_KEY = "binance_momentum_15m";
+export const STOCKS_KEY = "bstocks_momentum_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -22,6 +33,8 @@ export const BINANCE_CFG: EngineConfig = {
   minNotionalUsd: 15.0,
   maxHoldHours: 36.0,
 };
+/** Tokenized stocks trade far less, so filling an order is assumed to cost three times as much. */
+export const STOCKS_CFG: EngineConfig = { ...BINANCE_CFG, slippageBps: 15.0 };
 
 const MINUTE_MS = 60_000;
 const BAR_MS = 15 * MINUTE_MS;
@@ -29,26 +42,6 @@ const KLINE_LIMIT = 500;
 /** EMA99 is still dominated by its seed on short histories. */
 const MIN_CLOSED_BARS = 400;
 const MAX_MINUTE_PAGES = 3;
-
-const CORE_WATCHLIST = [
-  "BTCUSDT",
-  "ETHUSDT",
-  "SOLUSDT",
-  "DOGEUSDT",
-  "PEPEUSDT",
-  "SHIBUSDT",
-  "BONKUSDT",
-  "WIFUSDT",
-  "FLOKIUSDT",
-  "SUIUSDT",
-  "XRPUSDT",
-  "AVAXUSDT",
-];
-
-const EXCLUDED_BASES = new Set([
-  "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE",
-  "EUR", "GBP", "TRY", "BRL", "AEUR", "EURI", "PAXG", "WBTC",
-]);
 
 const BINANCE_BASES = ["https://data-api.binance.vision/api/v3", "https://api.binance.com/api/v3"];
 
@@ -92,18 +85,17 @@ async function fetchMinutesSince(symbol: string, sinceMs: number, nowMs: number)
   return out;
 }
 
+/** The core coins plus the most traded others, up to COINS_SCANNED. */
 export function selectCandidates(tickers: Array<Record<string, unknown>>): string[] {
-  const movers: Array<[number, string]> = [];
-  for (const row of tickers) {
-    const sym = String(row.symbol ?? "");
-    if (!sym.endsWith("USDT")) continue;
-    const base = sym.slice(0, -4);
-    if (EXCLUDED_BASES.has(base) || /(UP|DOWN|BULL|BEAR)$/.test(base)) continue;
-    const pct = Number(row.priceChangePercent ?? 0);
-    if (Number(row.quoteVolume ?? 0) >= 20_000_000 && pct > 1.0) movers.push([pct, sym]);
-  }
-  movers.sort((a, b) => b[0] - a[0]);
-  return [...new Set([...CORE_WATCHLIST, ...movers.slice(0, 12).map(([, sym]) => sym)])];
+  const core = CORE_COINS.map((c) => `${c}USDT`);
+  const others = tickers
+    .map((row) => ({ symbol: String(row.symbol ?? ""), volume: Number(row.quoteVolume ?? 0) }))
+    .filter(({ symbol, volume }) =>
+      symbol.endsWith("USDT") && CRYPTO_BASES.has(symbol.slice(0, -4)) && !core.includes(symbol) && volume > 0
+    )
+    .sort((a, b) => b.volume - a.volume)
+    .map(({ symbol }) => symbol);
+  return [...core, ...others].slice(0, COINS_SCANNED);
 }
 
 export function evaluateBreakout(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
@@ -177,14 +169,27 @@ async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>>
   return quotes;
 }
 
-async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
+const COINS: Book = {
+  key: BINANCE_KEY,
+  cfg: BINANCE_CFG,
+  noun: "coins",
+  candidates: async () => selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>),
+};
+const STOCKS: Book = {
+  key: STOCKS_KEY,
+  cfg: STOCKS_CFG,
+  noun: "stocks",
+  candidates: () => Promise.resolve([...STOCK_SYMBOLS]),
+};
+
+async function decide(book: Book, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
   const nowMs = Date.now();
   const notes: string[] = [];
-  const openPositions = await db.listOpenPositions(BINANCE_KEY);
+  const openPositions = await db.listOpenPositions(book.key);
 
   let candidates: string[] = [];
   try {
-    candidates = selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>);
+    candidates = await book.candidates();
   } catch (e) {
     notes.push(`WARN no entry scan: ${errorText(e).slice(0, 80)}`);
   }
@@ -195,7 +200,7 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
     const q = quotes.get(pos.symbol);
     let closed: boolean;
     if (!q) {
-      closed = handleMissingData(BINANCE_CFG, portfolio, pos, nowMs);
+      closed = handleMissingData(book.cfg, portfolio, pos, nowMs);
     } else {
       let minutes: Candle[] = [];
       try {
@@ -205,8 +210,8 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
         // moved, so the next run replays the minutes missed here.
         notes.push(`WARN ${pos.symbol} candles missing: ${errorText(e).slice(0, 80)}`);
       }
-      closed = applyCandles(BINANCE_CFG, portfolio, pos, minutes, nowMs) ||
-        applyQuote(BINANCE_CFG, portfolio, pos, q, nowMs);
+      closed = applyCandles(book.cfg, portfolio, pos, minutes, nowMs) ||
+        applyQuote(book.cfg, portfolio, pos, q, nowMs);
     }
     if (closed) notes.push(`EXIT ${pos.symbol} (${pos.exit_reason}: ${signedUsd(pos.net_pnl_usd)})`);
     else stillOpen.push(pos);
@@ -214,8 +219,8 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
 
   const signals: EntrySignal[] = [];
   let scanFailures = 0;
-  if (stillOpen.length < BINANCE_CFG.maxOpenPositions && candidates.length) {
-    const traded = new Set((await db.listRecentTrades(BINANCE_KEY, nowMs - 24 * 3600_000)).map((t) => t.signal_key));
+  if (stillOpen.length < book.cfg.maxOpenPositions && candidates.length) {
+    const traded = new Set((await db.listRecentTrades(book.key, nowMs - 24 * 3600_000)).map((t) => t.signal_key));
     const openSyms = new Set(stillOpen.map((p) => p.symbol));
     const targets = candidates.filter((s) => !openSyms.has(s) && quotes.has(s));
     for (let i = 0; i < targets.length; i += 6) {
@@ -231,14 +236,14 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
       });
     }
   }
-  if (scanFailures) notes.push(`WARN ${scanFailures} coins not scanned`);
+  if (scanFailures) notes.push(`WARN ${scanFailures} ${book.noun} not scanned`);
 
   signals.sort((a, b) => b.score - a.score);
   const opened: Position[] = [];
   for (const sig of signals) {
     const q = quotes.get(sig.symbol)!;
     const equity = computeEquity(portfolio, stillOpen, quotes);
-    const pos = openPosition(BINANCE_CFG, portfolio, sig, q, equity, stillOpen, nowMs);
+    const pos = openPosition(book.cfg, portfolio, sig, q, equity, stillOpen, nowMs);
     if (!pos) continue;
     opened.push(pos);
     stillOpen.push(pos);
@@ -258,10 +263,12 @@ async function decide(db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult
       opened_count: opened.length,
       closed_count: openPositions.filter((p) => p.status === "closed").length,
       equity_usd: equity,
-      summary: `Scanned ${candidates.length} coins | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || "No new breakouts or exits this cycle"}`,
+      summary: `Scanned ${candidates.length} ${book.noun} | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || "No new breakouts or exits this cycle"}`,
     },
   };
 }
 
 export const runBinanceMomentum = (db: SupabaseDb): Promise<string> =>
-  runCycle(db, BINANCE_KEY, (lease) => decide(db, lease));
+  runCycle(db, BINANCE_KEY, (lease) => decide(COINS, db, lease));
+export const runStocksMomentum = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, STOCKS_KEY, (lease) => decide(STOCKS, db, lease));

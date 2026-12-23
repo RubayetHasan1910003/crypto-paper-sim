@@ -8,3 +8,5 @@ create table cron.job (jobname text primary key, schedule text, command text);
 create function cron.schedule(n text, s text, c text) returns void language sql as 'insert into cron.job values (n, s, c)';
 create function cron.unschedule(n text) returns boolean language sql as 'delete from cron.job where jobname = n returning true';
 select cron.schedule('paper-sim-prune-old-runs', '17 3 * * *', 'delete from public.sim_runs');
+create schema net;
+create function net.http_post(url text, headers jsonb, body jsonb, timeout_milliseconds integer) returns bigint language sql as 'select 1::bigint';
