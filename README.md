@@ -4,12 +4,14 @@ Paper trading only: no real orders, no wallets, no exchange keys, no futures. It
 
 ## Strategies
 
-Six separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
+Seven separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
 
 **Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
 
 - `binance_momentum_15m`: 40 coins, the 12 core ones and the most traded others from an allowlist. `5 bps` slippage per side.
 - `bstocks_momentum_15m`: 24 large companies as Binance bStocks (tokenized shares). `15 bps`, because they trade less.
+
+**Pullback** (`binance.ts`): `pullback_15m` scans the same 40 coins with the same costs and exits, but buys the first green 15m candle after a dip in an uptrend: EMA25 above EMA99, a fall of at least 1.5 ATR from the 5-hour high down to EMA25 without breaking EMA99, then a green candle of at least half an ATR on 1.2x volume that is still below that high.
 
 **Whale copy** (`dex.ts`, per-chain settings in `chains.ts`): `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy`. Copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale sells, or after 24h. Costs: spread, size-based price impact, `35 bps` slippage per side and the swap fee. Pools costing more than `3.5%` for a round trip are skipped.
 
@@ -51,12 +53,12 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 012 (005 was withdrawn), and the bot function from commit `fb907b7`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 012 again is harmless, but do not rerun 004 to 011 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 013 (005 was withdrawn), and the bot function from commit `BOTSHA`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 013 again is harmless, but do not rerun 004 to 012 after it, because they would restore older functions. Both functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
-select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'bstocks_momentum_15m'])$$);
+select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
 select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
 select cron.schedule('paper-sim-bnb', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
 select cron.schedule('paper-sim-base', '2-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);

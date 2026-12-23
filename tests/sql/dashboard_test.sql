@@ -11,7 +11,7 @@ begin
   assert k ~ '^[0-9a-f]{64}$', 'key format matches what the function accepts';
   assert public.sim_dashboard_data(null) is null and public.sim_dashboard_data('x') is null, 'wrong key gets nothing';
   d := public.sim_dashboard_data(k);
-  assert jsonb_array_length(d -> 'strategies') = 6, 'every live book listed';
+  assert jsonb_array_length(d -> 'strategies') = 7, 'every live book listed';
   assert d -> 'trades' = '[]'::jsonb and d -> 'strategies' -> 0 -> 'measuring' = 'false'::jsonb, 'empty books are valid';
   assert not has_function_privilege('anon', 'public.sim_dashboard_data(text)', 'execute'), 'anon cannot call it';
 
@@ -22,7 +22,7 @@ begin
 
   -- Every view, filter and era must run, including hostile sort, filter and search text.
   foreach v in array array['trades', 'runs', 'whales', 'holdings', 'days', 'accounts'] loop
-    foreach f in array array['all', 'binance', 'stocks', 'solana', 'bnb', 'base', 'eth', 'open', 'won', 'lost', 'traded', 'problems', 'proven', 'losing', 'bots', '1=1; drop table x'] loop
+    foreach f in array array['all', 'binance', 'stocks', 'pullback', 'solana', 'bnb', 'base', 'eth', 'open', 'won', 'lost', 'traded', 'problems', 'proven', 'losing', 'bots', '1=1; drop table x'] loop
       foreach s in array array['', 'a''; drop table public.sim_runs; --'] loop
         assert public.sim_dashboard_table(k, v, false, 0, 'id; select 1', true, f, s) ? 'rows', v || ' ' || f;
         assert public.sim_dashboard_table(k, v, true, 0, null, false, f, s) ? 'rows', v || ' archive ' || f;

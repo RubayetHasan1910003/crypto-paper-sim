@@ -14,17 +14,19 @@ import { atrWilder, ema, rsiWilder } from "./indicators.ts";
 import type { BookQuote, Candle, CycleResult, EngineConfig, EntrySignal, Position } from "./types.ts";
 import { COINS_SCANNED, CORE_COINS, CRYPTO_BASES, STOCK_SYMBOLS } from "./universe.ts";
 
-/** One $500 book: the same breakout rules on its own list of markets. */
+/** One $500 book: a list of markets and a rule for buying. Exits are the same for all. */
 interface Book {
   key: string;
   cfg: EngineConfig;
   /** What the run summary calls the things scanned. */
   noun: string;
   candidates: () => Promise<string[]>;
+  evaluate: (sym: string, candles: Candle[], q: BookQuote, nowMs: number) => EntrySignal | null;
 }
 
 export const BINANCE_KEY = "binance_momentum_15m";
 export const STOCKS_KEY = "bstocks_momentum_15m";
+export const PULLBACK_KEY = "pullback_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -155,6 +157,72 @@ export function evaluateBreakout(sym: string, candles: Candle[], q: BookQuote, n
   };
 }
 
+/**
+ * Buys the first green candle after a dip in an uptrend, while the price is still below its recent high.
+ * The breakout rule buys above that high instead. The numbers are round guesses, fixed on 2026-12-23
+ * without looking at what they would have earned.
+ */
+export function evaluatePullback(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  if (q.spreadBps > 25.0) return null;
+  const closed = candles.filter((c) => c.closeTimeMs < nowMs);
+  if (closed.length < MIN_CLOSED_BARS) return null;
+
+  const sigBar = closed[closed.length - 1];
+  const prior = closed.slice(-21, -1);
+  const before = prior[prior.length - 1];
+  if (sigBar.open <= 0 || nowMs - sigBar.closeTimeMs > BAR_MS) return null;
+
+  // First green after red, closing in the top 40% of its range.
+  const range = sigBar.high - sigBar.low;
+  if (!(sigBar.close > sigBar.open && before.close < before.open)) return null;
+  if (range <= 0 || (sigBar.close - sigBar.low) / range < 0.6) return null;
+
+  const closes = closed.map((c) => c.close);
+  const ema25 = ema(closes, 25);
+  const ema99 = ema(closes, 99);
+  const atr14 = atrWilder(closed, 14);
+  if (ema25 === null || ema99 === null || !atr14) return null;
+  if (!(ema25 > ema99 && sigBar.close > ema25)) return null;
+
+  // The dip: from the recent high down to the 25-bar average, at least 1.5 ATR deep, trend line unbroken.
+  const highAt = prior.reduce((best, c, i) => (c.high >= prior[best].high ? i : best), 0);
+  const recentHigh = prior[highAt].high;
+  const dipLow = Math.min(sigBar.low, ...prior.slice(highAt + 1).map((c) => c.low));
+  const dipAtr = (recentHigh - dipLow) / atr14;
+  if (highAt === prior.length - 1 || dipAtr < 1.5 || dipLow > ema25 || dipLow < ema99) return null;
+  if (sigBar.close >= recentHigh) return null;
+
+  const bodyAtr = (sigBar.close - sigBar.open) / atr14;
+  const avgQvol = prior.reduce((a, c) => a + c.quoteVolume, 0) / prior.length;
+  const volRatio = avgQvol > 0 ? sigBar.quoteVolume / avgQvol : 0;
+  if (bodyAtr < 0.5 || volRatio < 1.2) return null;
+
+  const chasePct = ((q.askPrice - sigBar.close) / sigBar.close) * 100.0;
+  if (chasePct > 0.50 || chasePct < -0.60) return null;
+
+  const bodyPct = ((sigBar.close - sigBar.open) / sigBar.open) * 100.0;
+  const atrPct = (atr14 / q.askPrice) * 100.0;
+  const trailPct = round4(Math.min(6.0, Math.max(1.8, atrPct * 2.2)));
+  return {
+    symbol: sym,
+    market: "binance_spot",
+    signalKey: `${sym}:${sigBar.openTimeMs}`,
+    trailPct,
+    takeProfitPct: null,
+    reason: `15m pullback ${dipAtr.toFixed(1)} ATR, first green +${bodyPct.toFixed(2)}% | vol ${volRatio.toFixed(1)}x | trail ${trailPct.toFixed(2)}%`,
+    score: round4(volRatio * 10.0 + bodyAtr),
+    meta: {
+      body_pct: round4(bodyPct),
+      vol_ratio: round4(volRatio),
+      dip_atr: round4(dipAtr),
+      atr_pct: round4(atrPct),
+      prior_20_high: recentHigh,
+      spread_bps: round4(q.spreadBps),
+      signal_age_sec: Math.round((nowMs - sigBar.closeTimeMs) / 1000),
+    },
+  };
+}
+
 async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>> {
   const quotes = new Map<string, BookQuote>();
   for (const b of (await binanceGet("ticker/bookTicker")) as Array<Record<string, unknown>>) {
@@ -174,12 +242,16 @@ const COINS: Book = {
   cfg: BINANCE_CFG,
   noun: "coins",
   candidates: async () => selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>),
+  evaluate: evaluateBreakout,
 };
+/** The same coins, costs and exits as COINS, so the two entry rules can be compared. */
+const PULLBACK: Book = { ...COINS, key: PULLBACK_KEY, evaluate: evaluatePullback };
 const STOCKS: Book = {
   key: STOCKS_KEY,
   cfg: STOCKS_CFG,
   noun: "stocks",
   candidates: () => Promise.resolve([...STOCK_SYMBOLS]),
+  evaluate: evaluateBreakout,
 };
 
 async function decide(book: Book, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
@@ -231,7 +303,7 @@ async function decide(book: Book, db: SupabaseDb, { portfolio }: Lease): Promise
           scanFailures += 1;
           return;
         }
-        const sig = evaluateBreakout(batch[j], res.value, quotes.get(batch[j])!, nowMs);
+        const sig = book.evaluate(batch[j], res.value, quotes.get(batch[j])!, nowMs);
         if (sig && !traded.has(sig.signalKey)) signals.push(sig);
       });
     }
@@ -272,3 +344,5 @@ export const runBinanceMomentum = (db: SupabaseDb): Promise<string> =>
   runCycle(db, BINANCE_KEY, (lease) => decide(COINS, db, lease));
 export const runStocksMomentum = (db: SupabaseDb): Promise<string> =>
   runCycle(db, STOCKS_KEY, (lease) => decide(STOCKS, db, lease));
+export const runPullback = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, PULLBACK_KEY, (lease) => decide(PULLBACK, db, lease));

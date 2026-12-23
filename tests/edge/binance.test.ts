@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
   BINANCE_KEY,
+  evaluatePullback,
+  PULLBACK_KEY,
   runBinanceMomentum,
+  runPullback,
   runStocksMomentum,
   selectCandidates,
   STOCKS_KEY,
@@ -182,5 +185,50 @@ test("stocks trade in their own book, at a higher slippage, and never coins", as
   await runStocksMomentum(db.asDb());
   assert.deepEqual(db.positions.map((p) => p.symbol).sort(), ["ANTBUSDT", "NVDABUSDT"]);
   assert.ok(db.positions.every((p) => p.slippage_bps === 15 && p.strategy_key === STOCKS_KEY));
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+/** A steady rise, a dip to the 25-bar average, then one closed green candle. */
+const pullbackBars = (over: { dip?: number; lastRed?: boolean; volume?: number; above?: boolean } = {}) => (_: string, limit: number): Kline[] => {
+  const cur = Math.floor(clock.now / BAR) * BAR;
+  const out: Kline[] = [];
+  let p = 80;
+  const bar = (c: number, q = 1e5) => {
+    out.push(k(cur - (limit - 1 - out.length) * BAR, BAR, p, Math.max(p, c) + 0.05, Math.min(p, c) - 0.05, c, q));
+    p = c;
+  };
+  while (out.length < limit - 8) bar(p + (out.length % 3 ? 0.12 : -0.06));
+  for (let i = 0; i < 6; i++) bar(p - (over.dip ?? 0.2));
+  if (over.lastRed) out[out.length - 1][1] = out[out.length - 1][4] - 0.01;
+  bar(p + (over.above ? 3 : 0.7), over.volume ?? 2e5);
+  bar(p);
+  return out;
+};
+const signal = (b: (s: string, l: number) => Kline[]) => {
+  const raw = b("", 500);
+  const candles = raw.map((r) => ({ openTimeMs: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5], closeTimeMs: r[6], quoteVolume: r[7] }));
+  const last = raw.at(-2)![4];
+  return evaluatePullback("X", candles, { symbol: "X", bidPrice: last, askPrice: last * 1.0002, spreadBps: 2 }, clock.now);
+};
+
+test("pullback: buys the first green candle after a dip, and nothing else", () => {
+  assert.ok(signal(pullbackBars()), "the textbook case");
+  assert.equal(signal(pullbackBars({ dip: 0.02 })), null, "no real dip");
+  assert.equal(signal(pullbackBars({ dip: 1.5 })), null, "a dip that breaks the trend");
+  assert.equal(signal(pullbackBars({ lastRed: true })), null, "the candle before was already green");
+  assert.equal(signal(pullbackBars({ volume: 1e5 })), null, "no extra volume");
+  assert.equal(signal(pullbackBars({ above: true })), null, "above the old high is a breakout, not a pullback");
+  assert.equal(signal(breakoutBars), null, "a breakout is not a pullback");
+});
+
+test("pullback: trades in its own book, once per candle", async () => {
+  db = new FakeDb(PULLBACK_KEY);
+  bars = (s, l) => (s === "SOLUSDT" ? pullbackBars()(s, l) : flatBars(s, l));
+  bids = { BTCUSDT: 100, SOLUSDT: pullbackBars()("", 500).at(-2)![4] };
+  await runPullback(db.asDb());
+  clock.now += MIN;
+  await runPullback(db.asDb());
+  assert.deepEqual(db.positions.map((p) => [p.symbol, p.strategy_key]), [["SOLUSDT", PULLBACK_KEY]]);
+  assert.match(db.positions[0].entry_reason, /pullback/);
   assert.ok(db.cashGap() < 1e-4);
 });
