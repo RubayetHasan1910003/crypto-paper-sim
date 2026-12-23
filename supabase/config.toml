@@ -2,3 +2,7 @@
 # JWT. Without this setting a fresh deploy would turn JWT checks on and every cron call would get a 401.
 [functions.paper-sim]
 verify_jwt = false
+
+# Checks its own view key (x-dashboard-key against Vault) and only ever reads.
+[functions.dashboard]
+verify_jwt = false

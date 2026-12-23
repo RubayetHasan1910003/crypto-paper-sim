@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: deno check supabase/functions/paper-sim/index.ts
+      - run: deno check supabase/functions/paper-sim/index.ts supabase/functions/dashboard/index.ts
       - run: node --test tests/edge/*.test.ts
 
   database:
@@ -60,4 +60,7 @@ jobs:
             -f supabase/migrations/002_add_solana_whale_simulator.sql \
             -f supabase/migrations/004_atomic_cycles.sql \
             -f supabase/migrations/006_review_fixes.sql \
+            -f tests/sql/vault_stub.sql \
+            -f supabase/migrations/007_dashboard.sql \
+            -f tests/sql/dashboard_test.sql \
             -f tests/sql/atomic_cycles_test.sql

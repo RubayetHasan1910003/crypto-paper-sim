@@ -21,6 +21,15 @@ A failed run changes no trades. It is logged in `sim_runs` with `status = 'error
 
 The Python package in `src/paper_sim` is an in-memory dry run and cannot write to the live database. It does not have the per-token whale lots, the DEX fee tiers, the round-trip cost limit or the re-entry guard, so its Solana signals can differ from production.
 
+## Dashboard
+
+`docs/index.html` is served by GitHub Pages. It reads from the `dashboard` Edge Function, which checks a private view key (Vault secret `paper_sim_dashboard_key`) and can only read (`007_dashboard.sql`). The key travels in the link after `#`, so it is never sent to GitHub. To revoke a leaked link, change the secret:
+
+```sql
+select vault.update_secret((select id from vault.secrets where name = 'paper_sim_dashboard_key'),
+  replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''));
+```
+
 ## Tests
 
 ```bash
@@ -33,7 +42,7 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Rolling out
 
-Migrations 001 to 004 are live. 004 was run as plain SQL, so it is missing from Supabase's migration list; running it again is harmless.
+Live: migrations 001 to 004, 006 and 007, and the function from step 1. 004, 006 and 007 were run as plain SQL, so they are missing from Supabase's migration list; running them again is harmless.
 
 1. Run `006_review_fixes.sql`, then deploy all files in `supabase/functions/paper-sim` with JWT verification off (see `supabase/config.toml`).
 2. Watch about 20 runs per strategy. Frequent `WARN whale watch` means the main Solana exit is blind; fix that before measuring anything.
