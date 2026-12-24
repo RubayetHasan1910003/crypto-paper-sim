@@ -32,6 +32,7 @@ export const STOCKS_KEY = "bstocks_momentum_15m";
 export const PULLBACK_KEY = "pullback_15m";
 export const TREND_KEY = "trend_daily";
 export const RANDOM_KEY = "random_15m";
+export const NO_JUMP_KEY = "nojump_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -163,6 +164,27 @@ export function evaluateBreakout(sym: string, candles: Candle[], q: BookQuote, n
       spread_bps: round4(q.spreadBps),
       signal_age_sec: Math.round((nowMs - sigBar.closeTimeMs) / 1000),
     },
+  };
+}
+
+const DAY_BARS = 96;
+const MAX_RISE_PCT = 10;
+
+/**
+ * The breakout rule, except that it refuses a coin already 10% or more above its lowest price of the 24 hours
+ * before the signal candle. Fixed on 2026-12-24.
+ */
+export function evaluateNoJump(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  const signal = evaluateBreakout(sym, candles, q, nowMs);
+  if (!signal) return null;
+  const closed = candles.filter((c) => c.closeTimeMs < nowMs);
+  const dayLow = Math.min(...closed.slice(-1 - DAY_BARS, -1).map((c) => c.low));
+  const risePct = (closed[closed.length - 1].close / dayLow - 1) * 100;
+  if (!(risePct < MAX_RISE_PCT)) return null;
+  return {
+    ...signal,
+    reason: `${signal.reason} | +${risePct.toFixed(1)}% above the 24h low`,
+    meta: { ...signal.meta, rise_24h_pct: round4(risePct) },
   };
 }
 
@@ -346,6 +368,7 @@ const COINS: Book = {
 /** The same coins, costs and exits as COINS, so the two entry rules can be compared. */
 const PULLBACK: Book = { ...COINS, key: PULLBACK_KEY, evaluate: evaluatePullback };
 const RANDOM: Book = { ...COINS, key: RANDOM_KEY, evaluate: evaluateRandom };
+const NO_JUMP: Book = { ...COINS, key: NO_JUMP_KEY, evaluate: evaluateNoJump };
 const TREND: Book = {
   key: TREND_KEY,
   cfg: TREND_CFG,
@@ -461,3 +484,5 @@ export const runTrend = (db: SupabaseDb): Promise<string> =>
   runCycle(db, TREND_KEY, (lease) => decide(TREND, db, lease));
 export const runRandom = (db: SupabaseDb): Promise<string> =>
   runCycle(db, RANDOM_KEY, (lease) => decide(RANDOM, db, lease));
+export const runNoJump = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, NO_JUMP_KEY, (lease) => decide(NO_JUMP, db, lease));

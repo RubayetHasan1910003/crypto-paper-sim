@@ -45,9 +45,9 @@ begin
   assert private.sim_start_ready_books(since, since) = 'solana_whale_copy: started; ', 'the last book starts';
   assert not exists (select 1 from cron.job), 'the starter removes itself';
 
-  assert (select count(*) from public.sim_runs where strategy_key like '%\_\_epoch1') = 180, 'old logs kept';
+  assert (select count(*) from public.sim_runs where strategy_key like '%\_\_epoch1' and strategy_key not like 'nojump%') = 180, 'old logs kept';
   assert (select count(*) from private.sim_whale_lots__epoch1) = 1, 'old whale lots kept';
-  assert (select count(*) from public.sim_portfolios where strategy_key not like '%\_\_%' and cash_usd = 500) = 9, 'fresh books';
+  assert (select count(*) from public.sim_portfolios where strategy_key not like '%\_\_%' and cash_usd = 500) = 10, 'fresh books';
   raise exception 'undo';
 exception when raise_exception then
   if sqlerrm <> 'undo' then raise; end if;

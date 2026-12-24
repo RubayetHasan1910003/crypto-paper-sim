@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
   BINANCE_KEY,
+  evaluateBreakout,
+  evaluateNoJump,
   evaluatePullback,
   evaluateRandom,
   evaluateTrend,
+  NO_JUMP_KEY,
   PULLBACK_KEY,
   runBinanceMomentum,
+  runNoJump,
   runPullback,
   runRandom,
   runTrend,
@@ -225,6 +229,40 @@ test("pullback: buys the first green candle after a dip, and nothing else", () =
   assert.equal(signal(pullbackBars({ volume: 1e5 })), null, "no extra volume");
   assert.equal(signal(pullbackBars({ above: true })), null, "above the old high is a breakout, not a pullback");
   assert.equal(signal(breakoutBars), null, "a breakout is not a pullback");
+});
+
+/** The textbook breakout, with one candle `barsAgo` before the signal that dipped `pct` below its close. */
+const afterRise = (pct: number, barsAgo: number) => (s: string, l: number): Kline[] => {
+  const out = breakoutBars(s, l), sig = out.at(-2)!;
+  out[out.length - 2 - barsAgo][3] = sig[4] / (1 + pct / 100);
+  return out;
+};
+
+test("no-jump: the breakout rule, minus coins already 10% above their 24-hour low", () => {
+  const run = (fn: typeof evaluateNoJump, make: (s: string, l: number) => Kline[]) => {
+    const candles = make("X", 500).map((r) => ({
+      openTimeMs: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5], closeTimeMs: r[6], quoteVolume: r[7],
+    }));
+    const last = candles.at(-2)!.close;
+    return fn("X", candles, { symbol: "X", bidPrice: last, askPrice: last * 1.0002, spreadBps: 2 }, clock.now);
+  };
+  const [plain, same] = [run(evaluateBreakout, breakoutBars)!, run(evaluateNoJump, breakoutBars)!];
+  assert.deepEqual([same.signalKey, same.trailPct, same.score], [plain.signalKey, plain.trailPct, plain.score]);
+  assert.ok(run(evaluateNoJump, afterRise(9.9, 50)), "9.9% is allowed");
+  assert.equal(run(evaluateNoJump, afterRise(10.1, 50)), null, "10.1% is not");
+  assert.equal(run(evaluateNoJump, afterRise(10.1, 96)), null, "the oldest candle of the 24 hours counts");
+  assert.ok(run(evaluateNoJump, afterRise(10.1, 97)), "older than 24 hours does not");
+  assert.ok(run(evaluateBreakout, afterRise(10.1, 50)), "the original rule still buys it");
+});
+
+test("no-jump: trades in its own book and records the rise", async () => {
+  db = new FakeDb(NO_JUMP_KEY);
+  bids = { BTCUSDT: 100, SOLUSDT: breakoutBars("", 500).at(-2)![4] };
+  bars = (s, l) => (s === "SOLUSDT" ? breakoutBars(s, l) : flatBars(s, l));
+  await runNoJump(db.asDb());
+  assert.deepEqual(db.positions.map((p) => [p.symbol, p.strategy_key]), [["SOLUSDT", NO_JUMP_KEY]]);
+  assert.ok(Number(db.positions[0].signal_meta.rise_24h_pct) < 10);
+  assert.ok(db.cashGap() < 1e-4);
 });
 
 test("pullback: trades in its own book, once per candle", async () => {
