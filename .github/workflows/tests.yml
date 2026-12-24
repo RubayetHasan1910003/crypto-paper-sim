@@ -77,6 +77,8 @@ jobs:
             -f supabase/migrations/016_whale_books_stopped.sql \
             -f supabase/migrations/017_no_jump_book.sql \
             -f supabase/migrations/017_no_jump_book.sql \
+            -f supabase/migrations/018_costs_first_book.sql \
+            -f supabase/migrations/018_costs_first_book.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/news_test.sql \
             -f tests/sql/epoch_start_test.sql \

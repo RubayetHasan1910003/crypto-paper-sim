@@ -124,6 +124,7 @@ a{color:var(--binance)}
       <dt>Trailing stop</dt><dd>A sell level that follows the price up but never comes down. It locks in part of a gain.</dd>
       <dt>Pullback</dt><dd>A short dip while the price is generally rising. The pullback strategy buys the first rising candle after one.</dd>
       <dt>Binance, no jumps</dt><dd>The same as Binance coins, but it skips a coin that is already 10% or more above its lowest price of the last 24 hours. Comparing the two shows what that one rule is worth.</dd>
+      <dt>Binance, costs first</dt><dd>Buys the same way as Binance coins. Once a coin is up 1%, its stop moves up to where the sale covers all costs, so a small gain is not given back as a loss. A sudden fall can still sell below the stop.</dd>
       <dt>Random picks (control)</dt><dd>Buys by lottery and sells by the same rules as the breakout strategy. It is not meant to earn money: a strategy that cannot beat it is not choosing any better than luck.</dd>
       <dt>Daily trend</dt><dd>Buys when a day closes above the highest price of the last 20 days and holds for days or weeks. Its stop is far away, but once the price has risen as far as that distance, the stop moves up to where the sale covers all costs.</dd>
       <dt>Whale</dt><dd>A wallet that trades large amounts. The whale copy strategies follow them.</dd>
@@ -147,6 +148,7 @@ const NAMES = {
   pullback_15m: ["Binance pullback", "--pullback"], trend_daily: ["Slow daily trend", "--trend"],
   // Dashed in the colour of the strategy it is compared with.
   nojump_15m: ["Binance, no jumps", "--binance", true],
+  costsfirst_15m: ["Binance, costs first", "--binance", "dots"],
   random_15m: ["Random picks (control)", "--random", true], btc: ["Holding BTC", "--btc"],
 };
 // Per blockchain: name, DexScreener network, wallet explorer.
@@ -176,7 +178,7 @@ const when = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", day: "nu
 const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", day: "numeric", month: "short" });
 const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "numeric", minute: "2-digit", hour12: true });
 const price = (v) => "$" + Number(v).toLocaleString("en-US", { maximumSignificantDigits: 5 });
-const keyLine = (name) => { const n = el("i", { className: "key" }); const c = `var(${NAMES[name][1]})`; n.style.background = NAMES[name][2] ? `repeating-linear-gradient(90deg,${c} 0 4px,transparent 4px 6px)` : c; return n; };
+const keyLine = (name) => { const n = el("i", { className: "key" }); const c = `var(${NAMES[name][1]})`; n.style.background = NAMES[name][2] === "dots" ? `repeating-linear-gradient(90deg,${c} 0 2px,transparent 2px 5px)` : NAMES[name][2] ? `repeating-linear-gradient(90deg,${c} 0 4px,transparent 4px 6px)` : c; return n; };
 
 let data = null, btc = null, holdings = null, viewKey = "", tab = "overview";
 const hidden = new Set();
@@ -288,7 +290,7 @@ function renderChart() {
   }
   for (const n of names) {
     const c = `var(${NAMES[n][1]})`, last = S[n].at(-1);
-    g.append(svg("path", { d: "M" + S[n].map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("L"), fill: "none", stroke: c, "stroke-dasharray": NAMES[n][2] ? "5 4" : "none", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }),
+    g.append(svg("path", { d: "M" + S[n].map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("L"), fill: "none", stroke: c, "stroke-dasharray": NAMES[n][2] === "dots" ? "0.1 5" : NAMES[n][2] ? "5 4" : "none", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }),
       svg("circle", { cx: X(last[0]), cy: Y(last[1]), r: 4, fill: c, stroke: "var(--card)", "stroke-width": 2 }));
   }
   const cross = svg("line", { y1: T, y2: H - B, stroke: "var(--ink2)", visibility: "hidden" }); g.append(cross);
@@ -472,7 +474,7 @@ const moved = (m, a, b) => {
   if (own == null) return "no price";
   return el("span", {}, el("span", { className: tone(own), textContent: pct(own) }), ...(btcMove == null || m.symbol === "BTC" ? [] : [el("span", { className: "sub", textContent: ` ${pct(btcMove)}` })]));
 };
-const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["trend", "Daily trend"], ["nojump", "No jumps"], ["random", "Random"], ["stocks", "Stocks"], ...ON_CHAIN];
+const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["trend", "Daily trend"], ["nojump", "No jumps"], ["costsfirst", "Costs first"], ["random", "Random"], ["stocks", "Stocks"], ...ON_CHAIN];
 
 // Column: [heading, render, sort key or null, class]
 const VIEWS = {

@@ -33,6 +33,7 @@ export const PULLBACK_KEY = "pullback_15m";
 export const TREND_KEY = "trend_daily";
 export const RANDOM_KEY = "random_15m";
 export const NO_JUMP_KEY = "nojump_15m";
+export const COSTS_FIRST_KEY = "costsfirst_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -46,7 +47,7 @@ export const STOCKS_CFG: EngineConfig = { ...BINANCE_CFG, slippageBps: 15.0 };
 
 type Interval = "1m" | "15m" | "1d";
 /** Days to weeks instead of hours. The time limit only stops a trade from being held for ever. */
-export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24, lockCosts: true };
+export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24, lockCosts: "trail" };
 
 const MINUTE_MS = 60_000;
 const BAR_MS = 15 * MINUTE_MS;
@@ -369,6 +370,8 @@ const COINS: Book = {
 const PULLBACK: Book = { ...COINS, key: PULLBACK_KEY, evaluate: evaluatePullback };
 const RANDOM: Book = { ...COINS, key: RANDOM_KEY, evaluate: evaluateRandom };
 const NO_JUMP: Book = { ...COINS, key: NO_JUMP_KEY, evaluate: evaluateNoJump };
+/** Buys exactly like COINS; only the stop differs. */
+const COSTS_FIRST: Book = { ...COINS, key: COSTS_FIRST_KEY, cfg: { ...BINANCE_CFG, lockCosts: 1 } };
 const TREND: Book = {
   key: TREND_KEY,
   cfg: TREND_CFG,
@@ -486,3 +489,5 @@ export const runRandom = (db: SupabaseDb): Promise<string> =>
   runCycle(db, RANDOM_KEY, (lease) => decide(RANDOM, db, lease));
 export const runNoJump = (db: SupabaseDb): Promise<string> =>
   runCycle(db, NO_JUMP_KEY, (lease) => decide(NO_JUMP, db, lease));
+export const runCostsFirst = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, COSTS_FIRST_KEY, (lease) => decide(COSTS_FIRST, db, lease));

@@ -16,6 +16,7 @@ Does any of these books make money after costs, and more than simply holding BTC
 | `trend_daily` (added later on 2026-12-23, before its first trade) | the same 40 coins | daily close above the 20-day high, wide trailing stop |
 | `random_15m` (added with it) | the same 40 coins | a lottery with the breakout book's exits: the control group, never judged itself |
 | `nojump_15m` (added on 2026-12-24, before its first run) | the same 40 coins | the 15m breakout of `binance_momentum_15m` with the same costs and exits, but no coin whose signal candle closes 10% or more above the lowest price of the 24 hours before that candle |
+| `costsfirst_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`; once the highest price is 1% above the entry, the stop is at least 0.1% above the price that covers all costs |
 | `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart |
 
 Spot only. No futures and no leverage.
@@ -32,6 +33,8 @@ Spot only. No futures and no leverage.
 - **Changed on 2026-12-24, frozen at commit `3a59607`: the exit of `trend_daily`.** Once the highest price is as far above the entry as the stop trails, the stop moves up to 0.1% above the price that covers all costs. The book had closed no trade yet. The idea came from its only open trade (DIA), so DIA does not count: it is left out of the trade count and all averages, and its profit or loss is taken off the total return. A replay over about 2.7 years, on coins that are popular today, showed no harm (776 trades: +1.45% on average against +1.32%, both with an error near 1%), which is no proof of a gain. No other book changed.
 - **Added on 2026-12-24: `nojump_15m`.** The idea came from a losing trade (RVN), and a replay of 8 to 23 December then supported it: 162 breakout signals in coins already up 10% averaged -0.56%, the other 279 averaged +0.28%. That history suggested the rule, so it proves nothing; only trades made after the start count. The 10% was fixed before the replay. Frozen at commit `78880f6`. No trial phase: the measured period starts before its first run. The breakout book itself does not change.
 
+- **Added on 2026-12-24: `costsfirst_15m`.** The user's priority is not to turn a small gain into a loss. A replay of about 16 days earned the same as the breakout rule (+$63 against +$66 over all signals) with more winners (69% against 42%), so the expectation is a smoother result, not a larger one. That history proves nothing; only trades made after the start count. No trial phase.
+
 ## How the numbers are measured
 
 Written on 2026-12-24, before any book was near its verdict, to remove ambiguity.
@@ -44,14 +47,14 @@ Written on 2026-12-24, before any book was near its verdict, to remove ambiguity
 
 ## Pass: all that apply must hold
 
-1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.77 (raised from 2.73 on 2026-12-24 for the ninth book, before any verdict; 5% split over nine books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
+1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.81 (raised from 2.73 on 2026-12-24 for the ninth and tenth book, before any verdict; 5% split over ten books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
 2. Total return beats BTC over the same dates (`btc_open_usd` and `btc_close_usd` in `sim_equity_daily`).
 3. Mean net PnL % is positive in both the first and the second half of the trades.
 4. Maximum drawdown stays below 25%.
 5. For `binance_momentum_15m` and `pullback_15m`: the mean net PnL % per trade is above that of `random_15m` over the same dates. Added on 2026-12-23, before any trade of these books had closed.
-6. For `nojump_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
+6. For `nojump_15m` and `costsfirst_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
 
-Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With nine attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
+Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With ten attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
 
 ## Context
 

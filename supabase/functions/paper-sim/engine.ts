@@ -58,7 +58,9 @@ function ratchet(cfg: EngineConfig, pos: Position, high: number): void {
     pos.highest_price = high;
     pos.trailing_stop_price = Math.max(pos.trailing_stop_price, high * (1 - pos.trail_pct / 100));
   }
-  if (cfg.lockCosts && pos.highest_price >= pos.entry_price * (1 + pos.trail_pct / 100)) {
+  if (cfg.lockCosts === undefined) return;
+  const armsAtPct = cfg.lockCosts === "trail" ? pos.trail_pct : cfg.lockCosts;
+  if (pos.highest_price >= pos.entry_price * (1 + armsAtPct / 100)) {
     const kept = pos.quantity * (1 - cfg.slippageBps / 10000) * (1 - cfg.feeRate);
     const coversCosts = (pos.notional_entry_usd + pos.entry_fee_usd) / kept;
     pos.trailing_stop_price = Math.max(pos.trailing_stop_price, coversCosts * (1 + LOCK_CUSHION));

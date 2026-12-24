@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
   BINANCE_KEY,
+  COSTS_FIRST_KEY,
   evaluateBreakout,
   evaluateNoJump,
   evaluatePullback,
@@ -10,6 +11,7 @@ import {
   NO_JUMP_KEY,
   PULLBACK_KEY,
   runBinanceMomentum,
+  runCostsFirst,
   runNoJump,
   runPullback,
   runRandom,
@@ -260,6 +262,45 @@ test("daily trend: after a rise as large as the trail, the stop covers all costs
   await runTrend(db.asDb());
   assert.equal(db.positions[0].status, "closed");
   assert.ok(db.positions[0].net_pnl_usd! > 0 && db.positions[0].net_pnl_usd! < 0.15, "costs covered, nothing lost");
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+test("costs first: buys like the breakout book, and from +1% the stop covers all costs", async () => {
+  const buy = async (key: string, run: typeof runCostsFirst) => {
+    db = new FakeDb(key);
+    clock.now = T0;
+    minutes = [];
+    bids = { BTCUSDT: 100, SOLUSDT: breakoutBars("", 500).at(-2)![4] };
+    bars = (s, l) => (s === "SOLUSDT" ? breakoutBars(s, l) : flatBars(s, l));
+    await run(db.asDb());
+    const p = db.positions[0];
+    return [p.symbol, p.signal_key, p.entry_price, p.trail_pct, p.trailing_stop_price, p.notional_entry_usd];
+  };
+  assert.deepEqual(await buy(COSTS_FIRST_KEY, runCostsFirst), await buy(BINANCE_KEY, runBinanceMomentum));
+
+  bars = flatBars;
+  const play = async (high: number) => {
+    db = new FakeDb(COSTS_FIRST_KEY);
+    clock.now = T0;
+    db.hold({ symbol: "SOLUSDT" });
+    bids = { BTCUSDT: 100, SOLUSDT: 100.8 };
+    minutes = [k(T0, MIN, 100, high, 100, 100.8)];
+    clock.now += 3 * MIN;
+    await runCostsFirst(db.asDb());
+    return db.positions[0].trailing_stop_price;
+  };
+  assert.ok(Math.abs((await play(100.9)) - 100.9 * 0.98) < 1e-9, "not yet at +1%");
+  const stop = await play(101);
+  assert.ok(stop > 100.3 && stop < 100.4, String(stop));
+  assert.ok(Math.abs((await play(104)) - 104 * 0.98) < 1e-9, "further up it trails as before");
+
+  await play(101);
+  minutes = [k(clock.now, MIN, 100.8, 100.8, 99, 99.5)];
+  bids.SOLUSDT = 99.5;
+  clock.now += 3 * MIN;
+  await runCostsFirst(db.asDb());
+  assert.equal(db.positions[0].status, "closed");
+  assert.ok(db.positions[0].net_pnl_usd! > 0 && db.positions[0].net_pnl_usd! < 0.15);
   assert.ok(db.cashGap() < 1e-4);
 });
 
