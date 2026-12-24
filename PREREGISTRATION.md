@@ -26,6 +26,18 @@ Spot only. No futures and no leverage.
 - Looking at the scoreboard earlier is fine. Stopping early because it looks good is not.
 - If the database nears 400 MB, export and then remove only wallets unseen for 30 days with fewer than 3 completed round trips, plus lots untouched for 30 days. No other data is removed during the epoch.
 
+- **Stopped early, 2026-12-24: the four whale books.** After 22 closed trades (5 won, -$45.28, of which about -$20 before costs) they stopped buying. They count as failed, not as unfinished, and their losses stay in the record. Trades still open are sold under the old rules. Whale data is still collected; copying again needs a new pre-registration, tested only on trades made after it. The bar of 2.73 below stays as it is, although fewer books now compete.
+
+## How the numbers are measured
+
+Written on 2026-12-24, before any book was near its verdict, to remove ambiguity.
+
+- **Moment of judgement:** the first run in `sim_runs` after which both minimums are met. Total return is that run's `equity_usd`, open trades included, against $500.
+- **BTC:** from the `btc_open_usd` of the book's first day to the `btc_close_usd` of the day of judgement, both in `sim_equity_daily`.
+- **Halves:** trades ordered by `closed_at`, then `id`; the first `floor(N / 2)` are the first half.
+- **Against `random_15m`:** its trades with both `opened_at` and `closed_at` between the later start of the two books and the moment of judgement, against the judged book's trades in the same window.
+- **t-statistic:** ordinary one-sample: the mean of `net_pnl_pct` over closed trades, divided by its sample standard deviation over the square root of N.
+
 ## Pass: all that apply must hold
 
 1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.73 (5% split over eight books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).

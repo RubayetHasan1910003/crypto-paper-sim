@@ -160,6 +160,8 @@ const COMPANIES = {
 const GOAL_TRADES = 100, GOAL_DAYS = 60, STALE_MIN = 15;
 // The slow book trades rarely, so it is judged later and on fewer trades.
 const goals = (key) => (key === "trend_daily" ? [40, 180] : [GOAL_TRADES, GOAL_DAYS]);
+// Copying whales lost money, so these books stopped buying on 24 Dec 2026. They still record what whales do.
+const stopped = (key) => key in CHAIN_OF;
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const svg = (tag, attrs, ...kids) => { const n = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) n.setAttribute(k, attrs[k]); n.append(...kids); return n; };
@@ -215,7 +217,7 @@ function renderStatus() {
 }
 
 function renderPhase() {
-  const box = $("phase"), on = data.strategies.filter((x) => x.measuring ?? data.measuring), trial = data.strategies.filter((x) => !on.includes(x));
+  const box = $("phase"), active = data.strategies.filter((x) => !stopped(x.key)), on = active.filter((x) => x.measuring ?? data.measuring), trial = active.filter((x) => !on.includes(x));
   const names = trial.map((x) => NAMES[x.key][0]).join(", ");
   const meter = (label, v, goal) => {
     const fill = el("div", { className: "fill" }); fill.style.width = `${Math.min(100, (v / goal) * 100)}%`;
@@ -226,7 +228,8 @@ function renderPhase() {
   box.replaceChildren(el("h2", { textContent: "Progress towards a verdict" }),
     el("p", { className: "sub", textContent: "Until both goals are met, good or bad results can easily be luck." }),
     ...on.flatMap((x) => [meter(`${NAMES[x.key][0]}: finished trades`, x.wins + x.losses, goals(x.key)[0]), meter(`${NAMES[x.key][0]}: days`, (Date.now() - Date.parse(x.started_at)) / 864e5, goals(x.key)[1])]),
-    ...(trial.length ? [el("p", { className: "sub", textContent: `Still in the trial phase: ${names}.` })] : []));
+    ...(trial.length ? [el("p", { className: "sub", textContent: `Still in the trial phase: ${names}.` })] : []),
+    el("p", { className: "sub", textContent: "Stopped early because of losses: the four whale copy strategies. They buy nothing new, sell what they still hold and keep recording whales." }));
 }
 
 function renderCards() {
@@ -235,7 +238,7 @@ function renderCards() {
     const open = data.trades.filter((t) => t.key === s.key && t.status === "open").length;
     const stat = (k, v) => el("div", {}, el("dt", { textContent: k }), el("dd", { textContent: v }));
     return el("section", { className: "card" },
-      el("div", { className: "name" }, keyLine(s.key), NAMES[s.key][0], el("span", { className: "sub", textContent: (s.measuring ?? data.measuring) ? "" : "Trial" })),
+      el("div", { className: "name" }, keyLine(s.key), NAMES[s.key][0], el("span", { className: "sub", textContent: stopped(s.key) ? "Stopped" : (s.measuring ?? data.measuring) ? "" : "Trial" })),
       el("div", { className: "hero", textContent: usd(s.equity) }),
       el("p", { className: tone(gain), textContent: `${signed(gain)} (${pct((gain / s.initial) * 100)}) since the start` }),
       el("dl", {}, stat("Won / lost", `${s.wins} / ${s.losses}`), stat("Win rate", done ? `${Math.round((s.wins / done) * 100)}%` : "No trades"),
@@ -451,10 +454,10 @@ const duration = (sec) => (sec < 5400 ? `${Math.round(sec / 60)} min` : sec < 17
 const tag = (color, text) => { const dot = el("i"); dot.style.background = `var(--${color})`; return el("span", { className: "tag" }, dot, text); };
 const strategy = (k) => { const [base, era] = k.split("__"); return `${(NAMES[base] || [base])[0]}${era ? " (archived)" : ""}`; };
 const whaleKind = (w) => w.is_flagged_mev_or_wash ? tag("warn-dot", "Bot, ignored")
-  : w.trust_score < 0 ? tag("bad-dot", "Losing, never copied")
-  : w.trust_score >= 12 && w.completed_roundtrips >= 3 && w.estimated_pnl_usd > 0 && w.winning_roundtrips * 2 >= w.completed_roundtrips ? tag("ok-dot", "Proven")
-  : w.completed_roundtrips >= 3 ? tag("ink2", "Mixed record")
-  : tag("ink2", `Too few trades (${w.completed_roundtrips} of 3)`);
+  : w.trust_score < 0 ? tag("bad-dot", "Losing")
+  : w.trust_score >= 12 && w.winning_roundtrips >= 5 && w.winning_roundtrips * 2 >= w.completed_roundtrips && w.estimated_pnl_usd > 0 && w.total_buy_volume_usd >= 1e4 ? tag("ok-dot", "Proven")
+  : w.completed_roundtrips >= 5 ? tag("ink2", "Mixed record")
+  : tag("ink2", `Too few trades (${w.completed_roundtrips} of 5)`);
 const asTrade = (t) => ({ ...t, key: t.strategy_key.split("__")[0], spread_bps: t.signal_meta.spread_bps, liquidity_usd: t.signal_meta.liquidity_usd, has_impact: "price_pool_address" in t.signal_meta });
 const ON_CHAIN = [["solana", "Solana"], ["bnb", "BNB Chain"], ["base", "Base"], ["eth", "Ethereum"]];
 const lines = (n, show) => (n.marks?.length ? el("div", {}, ...n.marks.map((m) => el("div", {}, show(m)))) : "–");
@@ -490,7 +493,7 @@ const VIEWS = {
     },
   },
   whales: {
-    title: "Whales", help: "Large wallets the bot has watched on each blockchain, and how good they look. Proven means at least 3 finished trades, at least half of them won, a profit overall and a trust score of 12 or more. Wallets below 0 are never copied.",
+    title: "Whales", help: "Large wallets the bot has watched on each blockchain, and how good they look. The bot records them but copies nobody at the moment. Proven means at least 5 won trades, no more losses than wins, a profit overall, $10,000 or more spent and a trust score of 12 or more.",
     search: "Search wallet or token", archive: true, filters: [["all", "All"], ["proven", "Proven"], ["losing", "Losing"], ["bots", "Bots"], ...ON_CHAIN],
     cols: [
       ["Wallet", (w) => wallet(w.wallet_address, w.chain)], ["Chain", chainName], ["Type", whaleKind], ["Trust score", (w) => Number(w.trust_score).toFixed(1), "trust_score", "n"],

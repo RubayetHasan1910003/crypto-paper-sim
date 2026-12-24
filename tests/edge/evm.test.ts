@@ -61,7 +61,7 @@ beforeEach(() => {
 });
 
 test("a cluster is copied and the exit follows the whale, whatever case addresses arrive in", async () => {
-  await runEthWhaleCopy(db.asDb(), true);
+  await runEthWhaleCopy(db.asDb(), true, true);
   assert.equal(db.positions.length, 1);
   const p = db.positions[0];
   assert.equal(p.market, "eth_dex");
@@ -73,7 +73,7 @@ test("a cluster is copied and the exit follows the whale, whatever case addresse
 
   clock.now += 6 * MIN;
   trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now - MIN, usd: 1500 }];
-  await runEthWhaleCopy(db.asDb(), true);
+  await runEthWhaleCopy(db.asDb(), true, true);
   assert.match(db.positions[0].exit_reason!, /^whale_exit/);
   assert.ok(Math.abs(db.positions[0].exit_fee_usd / (db.positions[0].quantity * db.positions[0].exit_price!) - 0.007) < 1e-6);
   assert.ok(db.cashGap() < 1e-4);
@@ -86,7 +86,7 @@ test("traps and tokens nobody can vouch for are refused", async () => {
   ]) {
     token = bad;
     db = new FakeDb(ETHEREUM.strategyKey);
-    await runEthWhaleCopy(db.asDb(), true);
+    await runEthWhaleCopy(db.asDb(), true, true);
     assert.equal(db.positions.length, 0, JSON.stringify(bad));
     assert.match(db.commits[0].run.summary, /SKIP PEPE/);
   }
@@ -94,12 +94,12 @@ test("traps and tokens nobody can vouch for are refused", async () => {
 
 test("the scam check is only asked about tokens with a signal, and a small tax is charged", async () => {
   trades = [];
-  await runEthWhaleCopy(db.asDb(), true);
+  await runEthWhaleCopy(db.asDb(), true, true);
   assert.ok(!calls.some((c) => c.includes("goplus")));
 
   token = { is_honeypot: "0", buy_tax: "0.005", sell_tax: "0" };
   trades = [{ wallet: "0xAA", side: "buy", t: T0 - 5 * MIN, usd: 2500 }, { wallet: "0xBB", side: "buy", t: T0 - 4 * MIN, usd: 2500 }];
-  await runEthWhaleCopy(db.asDb(), true);
+  await runEthWhaleCopy(db.asDb(), true, true);
   assert.ok(Math.abs(Number(db.positions[0].signal_meta.fee_rate) - 0.012) < 1e-9);
 });
 
@@ -107,7 +107,7 @@ test("stablecoins, gold, wrapped majors and tokenized stocks are not coins", asy
   for (const s of ["crvUSD", "cirBTC", "XAUt", "PAXG", "NVDAc", "ANTc", "wstETH", "TSLAx"]) assert.ok(isNotACoin(s), s);
   for (const s of ["PEPE", "SPX", "AERO", "noice", "MIGGLES", "vanry", "VVV", "SKYAI"]) assert.ok(!isNotACoin(s), s);
   symbol = "ANTc";
-  await runEthWhaleCopy(db.asDb(), true);
+  await runEthWhaleCopy(db.asDb(), true, true);
   assert.equal(db.positions.length, 0);
 });
 
@@ -133,21 +133,21 @@ test("one chain scans at a time, each every 12 minutes, whatever second its job 
 });
 
 test("between turns an open trade is still watched, with one GeckoTerminal call and no new buys", async () => {
-  await runEthWhaleCopy(db.asDb(), true);
+  await runEthWhaleCopy(db.asDb(), true, true);
   calls = [];
   clock.now += 3 * MIN;
-  await runEthWhaleCopy(db.asDb(), false);
+  await runEthWhaleCopy(db.asDb(), false, true);
   assert.equal(calls.filter((c) => c.includes("geckoterminal")).length, 1);
   assert.match(db.commits[1].run.summary, /^Checked open trades only \(Ethereum\)/);
 
   trades = [...trades, { wallet: "0xaa", side: "sell", t: clock.now + MIN, usd: 1500 }];
   clock.now += 3 * MIN;
-  await runEthWhaleCopy(db.asDb(), false);
+  await runEthWhaleCopy(db.asDb(), false, true);
   assert.match(db.positions[0].exit_reason!, /^whale_exit/);
 
   db = new FakeDb(ETHEREUM.strategyKey);
   calls = [];
-  await runEthWhaleCopy(db.asDb(), false);
+  await runEthWhaleCopy(db.asDb(), false, true);
   assert.equal(db.positions.length, 0);
   assert.ok(!calls.some((c) => c.includes("geckoterminal")));
 });
@@ -164,7 +164,7 @@ test("a scan reads three pools, and fewer while trades are open, so the whale wa
       });
     }
     calls = [];
-    await runEthWhaleCopy(db.asDb(), true);
+    await runEthWhaleCopy(db.asDb(), true, true);
     const read = calls.filter((c) => c.endsWith("/trades"));
     assert.equal(read.filter((c) => c.includes("0xheld")).length, open);
     assert.equal(read.filter((c) => c.includes("0xp00l")).length, reads);

@@ -25,6 +25,12 @@ export const DEX_CFG: EngineConfig = {
   maxHoldHours: 24.0,
 };
 
+/**
+ * Off since 2026-12-24: copying lost money on every chain where it traded. The books still sell what they
+ * hold and still record what whales do. Turning it on again needs a new pre-registration.
+ */
+const WHALE_BUYING: boolean = false;
+
 const GECKO = "https://api.geckoterminal.com/api/v2/networks";
 const GECKO_PACE_MS = 1700;
 /** GeckoTerminal throttles in bursts and sends no useful Retry-After. */
@@ -126,10 +132,8 @@ async function fetchSnapshots(
   for (let i = 0; i < unique.length; i += 25) {
     const chunk = new Set(unique.slice(i, i + 25));
     const list = [...chunk].join(",");
-    // The first endpoint mixes all chains and caps the number of pools, so it only suits Solana mints.
-    const pairs = chain.id === "solana"
-      ? obj(await fetchJsonRetry(`https://api.dexscreener.com/latest/dex/tokens/${list}`)).pairs
-      : await fetchJsonRetry(`https://api.dexscreener.com/tokens/v1/${chain.dexscreener}/${list}`);
+    // Not /latest/dex/tokens: it returns 30 pools at most, so live tokens at the end of a list went missing.
+    const pairs = await fetchJsonRetry(`https://api.dexscreener.com/tokens/v1/${chain.dexscreener}/${list}`);
     for (const m of chunk) answered.add(m);
     const best = new Map<string, Row>();
     for (const pair of (pairs as Row[] | null) ?? []) {
@@ -391,7 +395,7 @@ const SCAN_TURN_MS = 3 * 60_000;
 export const isScanTurn = (chain: Chain, nowMs: number): boolean =>
   SCAN_ORDER[Math.floor(nowMs / SCAN_TURN_MS) % SCAN_ORDER.length].id === chain.id;
 
-async function decide(chain: Chain, scan: boolean, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
+async function decide(chain: Chain, scan: boolean, buy: boolean, db: SupabaseDb, { portfolio }: Lease): Promise<CycleResult> {
   const nowMs = Date.now();
   const geckoDeadline = nowMs + GECKO_BUDGET_MS;
   const notes: string[] = [];
@@ -509,7 +513,7 @@ async function decide(chain: Chain, scan: boolean, db: SupabaseDb, { portfolio }
   const traded = new Set(recent.map((t) => t.signal_key));
   const openSyms = new Set(stillOpen.map((p) => p.symbol));
   const signals: EntrySignal[] = [];
-  for (const p of inspected) {
+  for (const p of buy ? inspected : []) {
     const snap = snapshots.get(p.tokenMint)!;
     if (openSyms.has(snap.positionSymbol)) continue;
     const quote = makeDexQuote(snap.positionSymbol, snap.priceUsd, snap.liquidityUsd ?? 0);
@@ -567,13 +571,13 @@ async function decide(chain: Chain, scan: boolean, db: SupabaseDb, { portfolio }
         scan
           ? `Scanned ${trending.length} ${chain.label} pools (${inspected.length} inspected, ${whales.length} whales updated, ${flagged} MEV/wash flagged)`
           : `Checked open trades only (${chain.label})`
-      } | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || (scan ? "No qualified whale cluster entries this cycle" : "No exits this cycle")}`,
+      } | Open: ${stillOpen.length} | Equity: $${equity.toFixed(2)} (Cash: $${portfolio.cash_usd.toFixed(2)}, Fees: $${portfolio.total_fees_usd.toFixed(4)}) | ${notes.join("; ") || (!buy ? "Buying is switched off" : scan ? "No qualified whale cluster entries this cycle" : "No exits this cycle")}`,
     },
   };
 }
 
-const run = (chain: Chain) => (db: SupabaseDb, scan = isScanTurn(chain, Date.now())): Promise<string> =>
-  runCycle(db, chain.strategyKey, (lease) => decide(chain, scan, db, lease));
+const run = (chain: Chain) => (db: SupabaseDb, scan = isScanTurn(chain, Date.now()), buy = WHALE_BUYING): Promise<string> =>
+  runCycle(db, chain.strategyKey, (lease) => decide(chain, scan, buy, db, lease));
 
 export const runSolanaWhaleCopy = run(SOLANA);
 export const runBnbWhaleCopy = run(BNB_CHAIN);

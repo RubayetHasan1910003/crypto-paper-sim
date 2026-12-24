@@ -19,10 +19,11 @@ export function computeTrustScore(p: WhaleProfile): number {
   return round4(winBonus - lossPenalty + pnlPts + volPts);
 }
 
+/** At least 5 won trades, no more losses than wins, a net profit, and serious money put in. */
 export const isProvenWhale = (p: WhaleProfile | undefined): boolean =>
-  p !== undefined && !p.is_flagged_mev_or_wash && p.trust_score >= 12.0 && p.completed_roundtrips >= 3 &&
-  p.estimated_pnl_usd > 0 &&
-  p.winning_roundtrips * 2 >= p.completed_roundtrips;
+  p !== undefined && !p.is_flagged_mev_or_wash && p.trust_score >= 12.0 && p.winning_roundtrips >= 5 &&
+  p.winning_roundtrips * 2 >= p.completed_roundtrips && p.estimated_pnl_usd > 0 &&
+  p.total_buy_volume_usd >= 10_000;
 
 function newProfile(wallet: string): WhaleProfile {
   return {
@@ -40,6 +41,16 @@ function newProfile(wallet: string): WhaleProfile {
   };
 }
 
+function clearLot(lot: WhaleLot): void {
+  lot.open_tokens = 0;
+  lot.open_cost_usd = 0;
+  lot.bought_tokens = 0;
+  lot.realized_pnl_usd = 0;
+  lot.opened_at = null;
+  lot.last_buy_at = null;
+  lot.price_missing_since = null;
+}
+
 function completeRoundtrip(prof: WhaleProfile, lot: WhaleLot, pnlUsd: number, endMs: number): void {
   const holdSec = lot.opened_at ? Math.max(0, Math.trunc((endMs - Date.parse(lot.opened_at)) / 1000)) : 0;
   prof.avg_hold_seconds = Math.trunc(
@@ -48,13 +59,7 @@ function completeRoundtrip(prof: WhaleProfile, lot: WhaleLot, pnlUsd: number, en
   prof.completed_roundtrips += 1;
   if (pnlUsd > 0) prof.winning_roundtrips += 1;
   prof.estimated_pnl_usd = round4(prof.estimated_pnl_usd + pnlUsd);
-  lot.open_tokens = 0;
-  lot.open_cost_usd = 0;
-  lot.bought_tokens = 0;
-  lot.realized_pnl_usd = 0;
-  lot.opened_at = null;
-  lot.last_buy_at = null;
-  lot.price_missing_since = null;
+  clearLot(lot);
 }
 
 function applySwapToLot(prof: WhaleProfile, lot: WhaleLot, s: DexSwap): void {
@@ -133,6 +138,8 @@ export function profileSwaps(
       if (s.side === "buy") prof.total_buy_volume_usd += s.volumeUsd;
       if (!prof.is_flagged_mev_or_wash) applySwapToLot(prof, lot, s);
     }
+    // A bot's holdings say nothing about skill; left open they would be priced for ever.
+    if (prof.is_flagged_mev_or_wash) clearLot(lot);
     lot.last_swap_at = new Date(lastMs).toISOString();
     prof.last_token_symbol = tokenSymbol;
     prof.last_seen_at = new Date(Math.max(lastMs, prof.last_seen_at ? Date.parse(prof.last_seen_at) : 0)).toISOString();
@@ -149,6 +156,7 @@ export function profileSwaps(
  * otherwise the worst rugs would be the only losses never recorded.
  */
 export function markVanishedLot(prof: WhaleProfile, lot: WhaleLot, nowMs: number): void {
+  if (prof.is_flagged_mev_or_wash) return markOpenLot(prof, lot, 0, nowMs);
   lot.price_missing_since ??= new Date(nowMs).toISOString();
   if (nowMs - Date.parse(lot.price_missing_since) >= LOT_VANISHED_MS) markOpenLot(prof, lot, 0, nowMs);
   else lot.last_marked_at = new Date(nowMs).toISOString();
@@ -161,7 +169,8 @@ export function markVanishedLot(prof: WhaleProfile, lot: WhaleLot, nowMs: number
 export function markOpenLot(prof: WhaleProfile, lot: WhaleLot, priceUsd: number, nowMs: number): void {
   lot.last_marked_at = new Date(nowMs).toISOString();
   if (priceUsd > 0) lot.price_missing_since = null;
-  if (lot.open_tokens <= 0 || prof.is_flagged_mev_or_wash) return;
+  if (prof.is_flagged_mev_or_wash) clearLot(lot);
+  if (lot.open_tokens <= 0) return;
   const unrealized = lot.open_tokens * priceUsd - lot.open_cost_usd;
   const total = lot.realized_pnl_usd + unrealized;
   const ageMs = lot.opened_at ? nowMs - Date.parse(lot.opened_at) : 0;

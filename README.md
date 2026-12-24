@@ -17,7 +17,7 @@ Nine separate $500 books, so each result can be read on its own. Each risks at m
 
 **Control group** (`binance.ts`): `random_15m` buys the same 40 coins by lottery, about as often as the breakout rule fires, with the breakout book's costs and exits. It is a yardstick, not a strategy.
 
-**Whale copy** (`dex.ts`, per-chain settings in `chains.ts`): `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy`. Copies clusters of `$1,500+` whale buys, or a single proven whale (3+ completed round trips, at least half of them wins, and a net profit). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale has sold half of what it bought in the signal, or after 24h. Costs: spread, size-based price impact, `35 bps` slippage per side and the swap fee. Pools costing more than `3.5%` for a round trip are skipped.
+**Whale copy, stopped** (`dex.ts`, per-chain settings in `chains.ts`): since 2026-12-24 these books buy nothing (`WHALE_BUYING`), because copying lost money. They sell what they still hold and keep recording whales. The rules they traded by: `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy`. Copies clusters of `$1,500+` whale buys, or a single proven whale (then: 3+ completed round trips; now: 5+ wins, no more losses than wins, a net profit and $10,000+ bought). Wallets with a negative trust score are never copied. Exits at `+80%`, on a `14%` trailing stop, on a confirmed liquidity drain, when a copied whale has sold half of what it bought in the signal, or after 24h. Costs: spread, size-based price impact, `35 bps` slippage per side and the swap fee. Pools costing more than `3.5%` for a round trip are skipped.
 
 - Solana fees: PumpSwap's official market-cap tiers (custom pairs `0.30%`), Raydium `0.25%`, other DEXes assumed `0.30%`.
 - BNB Chain, Base and Ethereum fees: read from the pool name, else `0.30%` for v2 pools and `1%` for unknown ones, plus an assumed network fee ($0.05, $0.05 and $0.30 per swap). Before buying, GoPlus must confirm that the token can be sold and takes at most `1%` per transfer.
@@ -65,7 +65,7 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 015 (005 was withdrawn), and the bot function from commit `f561bfe`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 015 again is harmless, but do not rerun 004 to 014 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 016 (005 was withdrawn), and the bot function from commit `f561bfe`. 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 016 again is harmless, but do not rerun 004 to 015 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
@@ -78,7 +78,7 @@ select cron.schedule('paper-sim-base', '2-59/3 * * * *', $$select private.trigge
 select cron.schedule('paper-sim-eth', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
 ```
 
-**Measured period.** This temporary job checks every minute and starts each book on its own, once that book has no open trade, its last 20 runs of the current bot version had no error, and (whale books) the whale watch has worked in 20 runs that held a trade and at most 2 of the last 10 scans were incomplete. It archives the old book under `<strategy>__epoch1` and its whale data in the `private` schema, opens a fresh $500 portfolio, and removes itself after the last book:
+**Measured period.** All books that still trade have started, and 016 removed the job that did it. It checked every minute and starts each book on its own, once that book has no open trade, its last 20 runs of the current bot version had no error, and (whale books) the whale watch has worked in 20 runs that held a trade and at most 2 of the last 10 scans were incomplete. It archives the old book under `<strategy>__epoch1` and its whale data in the `private` schema, opens a fresh $500 portfolio, and removes itself after the last book:
 
 ```sql
 select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_ready_books(''<time the bot went live>'', ''<time the whale books last changed>'')');
@@ -110,3 +110,4 @@ To roll back the bot, first unschedule the BNB, Base and Ethereum jobs and move 
 - GeckoTerminal returns at most 300 trades per pool and rate-limits. When whale trades cannot be read, the run summary says `WARN whale watch`.
 - Open whale bags that lose half their value, or are under water after 24h, count as losses. Paper gains are not counted as wins. A token that providers stop listing for 48h counts as a total loss. This is deliberately pessimistic.
 - Whale trades under $500 are not tracked.
+- A pool drained to exactly zero reports no price, so the trade is written off after 6 hours at an 82.5% loss instead of being closed at once.
