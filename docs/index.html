@@ -340,7 +340,8 @@ function dexBid(quantity, priceUsd, liq) {
   return (priceUsd * (1 - half)) / (1 + (quantity * priceUsd) / Math.max(liq / 2, 1));
 }
 async function binanceBids(list) {
-  const symbols = encodeURIComponent(JSON.stringify(list.map((t) => t.symbol)));
+  // Two strategies can hold the same coin, and Binance rejects the whole request if a symbol is repeated.
+  const symbols = encodeURIComponent(JSON.stringify([...new Set(list.map((t) => t.symbol))]));
   const rows = await getJson(`https://data-api.binance.vision/api/v3/ticker/bookTicker?symbols=${symbols}`);
   return list.map((t) => [t.id, Number(rows.find((x) => x.symbol === t.symbol)?.bidPrice)]);
 }
