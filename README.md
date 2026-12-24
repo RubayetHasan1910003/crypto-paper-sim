@@ -72,18 +72,21 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 020 (005 was withdrawn), and the bot function from commit `05c0736` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 020 again is harmless, but do not rerun 004 to 019 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 021 (005 was withdrawn), and the bot function from commit `05c0736` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 021 again is harmless, but do not rerun 004 to 020 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
 select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'nojump_15m', 'costsfirst_15m', 'takeprofit_15m', 'widestop_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
 select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m', 'maxprofit_weekly'])$$);
-select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
-select cron.schedule('paper-sim-bnb', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
-select cron.schedule('paper-sim-base', '2-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
-select cron.schedule('paper-sim-eth', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
+select cron.schedule('paper-sim-solana', '1-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
+select cron.schedule('paper-sim-bnb', '4-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
+select cron.schedule('paper-sim-base', '7-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
+select cron.schedule('paper-sim-eth', '10-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['eth_whale_copy'])$$);
+select cron.schedule('paper-sim-prune-cron-log', '23 3 * * *', $$delete from cron.job_run_details where start_time < now() - interval '7 days'$$);
 ```
+
+The whale jobs only collect data now. Their minutes matter: a chain looks at new trades only in its own 3 minutes out of every 12 (`isScanTurn` in `dex.ts`), so a plain `*/12` would silence three of the four. If they ever buy again, put them back on every 3 minutes, because open trades need it. The last job clears only the scheduler's own log.
 
 **Measured period.** All books that still trade have started, and 016 removed the job that did it. It checked every minute and starts each book on its own, once that book has no open trade, its last 20 runs of the current bot version had no error, and (whale books) the whale watch has worked in 20 runs that held a trade and at most 2 of the last 10 scans were incomplete. It archives the old book under `<strategy>__epoch1` and its whale data in the `private` schema, opens a fresh $500 portfolio, and removes itself after the last book:
 
@@ -91,7 +94,7 @@ select cron.schedule('paper-sim-eth', '1-59/3 * * * *', $$select private.trigger
 select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_ready_books(''<time the bot went live>'', ''<time the whale books last changed>'')');
 ```
 
-**Nothing is deleted.** The free plan allows 500 MB. `sim_runs` adds roughly 250 MB a year and the whale tables grow too, possibly by a few MB a day, so check the size monthly: `select pg_size_pretty(pg_database_size(current_database()));`. `PREREGISTRATION.md` says what to do near 400 MB.
+**No result is deleted.** The free plan allows 500 MB and then turns read-only, which stops the bot. On 2026-12-24 the database held 24 MB; fourteen books add about 1.7 MB a day to `sim_runs` (600 MB a year), and the whale tables a few MB a day. The dashboard shows the size and warns from 400 MB. Then follow `supabase/maintenance/prune_whales.sql`, which applies the rule in `PREREGISTRATION.md` and is never scheduled.
 
 **Health check:**
 

@@ -167,11 +167,13 @@ const COMPANIES = {
   MSFTB: "Microsoft", MUB: "Micron", INTCB: "Intel", AMDB: "AMD", AVGOB: "Broadcom", TSMB: "TSMC", ORCLB: "Oracle", COINB: "Coinbase",
   MSTRB: "Strategy", CRCLB: "Circle", SNDKB: "SanDisk", PLTRB: "Palantir", NFLXB: "Netflix", HOODB: "Robinhood", BABAB: "Alibaba", ASMLB: "ASML",
 };
-const GOAL_TRADES = 100, GOAL_DAYS = 60, STALE_MIN = 15;
+const GOAL_TRADES = 100, GOAL_DAYS = 60, DB_LIMIT_MB = 500, DB_WARN_MB = 400;
 // The slow books trade rarely, so they are judged later and on fewer trades.
 const goals = (key) => (key === "trend_daily" || key === "maxprofit_weekly" ? [40, 180] : [GOAL_TRADES, GOAL_DAYS]);
 // Copying whales lost money, so these books stopped buying on 24 Dec 2026. They still record what whales do.
 const stopped = (key) => key in CHAIN_OF;
+// Books that still trade run every 3 minutes, the stopped ones every 12.
+const staleMin = (key) => (stopped(key) ? 40 : 15);
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const svg = (tag, attrs, ...kids) => { const n = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) n.setAttribute(k, attrs[k]); n.append(...kids); return n; };
@@ -217,13 +219,16 @@ function setStatus(level, text) {
 }
 function renderStatus() {
   const s = data.strategies.filter((x) => x.last_run_at), now = Date.now();
-  const age = s.length ? Math.max(...s.map((x) => (now - Date.parse(x.last_run_at)) / 60000)) : Infinity;
+  const minutes = (x) => (now - Date.parse(x.last_run_at)) / 60000;
+  const age = s.length ? Math.max(...s.map(minutes)) : Infinity, stale = s.filter((x) => minutes(x) > staleMin(x.key));
+  const dbMb = data.db_bytes / 1048576;
   const sum = (k) => s.reduce((a, x) => a + Number(x[k] || 0), 0);
-  if (age > STALE_MIN) setStatus("bad", s.length ? `Stopped running: ${s.filter((x) => now - Date.parse(x.last_run_at) > STALE_MIN * 6e4).map((x) => NAMES[x.key][0]).join(", ")}` : "Waiting for the first run");
+  if (!s.length || stale.length) setStatus("bad", s.length ? `Stopped running: ${stale.map((x) => NAMES[x.key][0]).join(", ")}` : "Waiting for the first run");
   else if (s.some((x) => x.last_status === "error")) setStatus("bad", `The last run failed: ${s.filter((x) => x.last_status === "error").map((x) => NAMES[x.key][0]).join(", ")}`);
+  else if (dbMb >= DB_WARN_MB) setStatus("warn", "Running, but the database is almost full");
   else setStatus("ok", "Running normally");
   const ago = !isFinite(age) ? "No runs yet" : age < 90 ? `Every strategy ran in the last ${Math.max(1, Math.ceil(age))} min` : `Oldest last run ${Math.round(age / 60)} hours ago`;
-  $("fresh").textContent = `${ago}. Last 24h: ${sum("errors_24h")} failed runs, ${sum("warnings_24h")} with warnings.`;
+  $("fresh").textContent = `${ago}. Last 24h: ${sum("errors_24h")} failed runs, ${sum("warnings_24h")} with warnings.${dbMb ? ` Database: ${Math.round(dbMb)} of ${DB_LIMIT_MB} MB.` : ""}`;
 }
 
 function renderPhase() {

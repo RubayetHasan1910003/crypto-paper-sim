@@ -83,7 +83,11 @@ jobs:
             -f supabase/migrations/019_take_profit_book.sql \
             -f supabase/migrations/020_wide_stop_and_max_profit.sql \
             -f supabase/migrations/020_wide_stop_and_max_profit.sql \
+            -f supabase/migrations/021_database_size.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/news_test.sql \
+            -f tests/sql/prune_whales_setup.sql \
+            -f supabase/maintenance/prune_whales.sql \
+            -f tests/sql/prune_whales_test.sql \
             -f tests/sql/epoch_start_test.sql \
             -f tests/sql/atomic_cycles_test.sql

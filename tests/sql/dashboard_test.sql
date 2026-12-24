@@ -1,4 +1,4 @@
--- Run after supabase_stub.sql, 001, 002, 004, 006, and 007 to 020 on a throwaway database.
+-- Run after supabase_stub.sql, 001, 002, 004, 006, and 007 to 021 on a throwaway database.
 do $$
 declare
   k text;
@@ -13,6 +13,7 @@ begin
   d := public.sim_dashboard_data(k);
   assert jsonb_array_length(d -> 'strategies') = 14, 'every live book listed';
   assert d -> 'trades' = '[]'::jsonb and d -> 'strategies' -> 0 -> 'measuring' = 'false'::jsonb, 'empty books are valid';
+  assert (d ->> 'db_bytes')::bigint > 0, 'size of the database';
   assert not has_function_privilege('anon', 'public.sim_dashboard_data(text)', 'execute'), 'anon cannot call it';
 
   assert public.sim_dashboard_table('x', 'trades') is null, 'tables need the key too';

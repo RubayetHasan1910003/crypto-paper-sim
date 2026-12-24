@@ -20,7 +20,7 @@ Does any of these books make money after costs, and more than simply holding BTC
 | `takeprofit_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`, plus a profit target: everything is sold once the price is 1.5 times the trail % above the entry |
 | `widestop_15m` (added on 2026-12-25, before its first run) | the same 40 coins | buys, costs and 36h limit of `binance_momentum_15m`, with the trail % doubled (3.6% to 12%) |
 | `maxprofit_weekly` (added on 2026-12-25, before its first run) | the same 40 coins | while BTC's last daily close is above its 50-day average: the 4 coins that rose most over the last 30 closed days, a quarter of the account each, rechecked in the first run after Monday 00:00 UTC. Otherwise all cash. No stop |
-| `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart |
+| `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart (since they stopped buying and hold nothing, they only run on their turn) |
 
 Spot only. No futures and no leverage.
 
@@ -51,6 +51,7 @@ Written on 2026-12-24, before any book was near its verdict, to remove ambiguity
 - **BTC:** from the `btc_open_usd` of the book's first day to the `btc_close_usd` of the day of judgement, both in `sim_equity_daily`.
 - **Halves:** trades ordered by `closed_at`, then `id`; the first `floor(N / 2)` are the first half.
 - **Against `random_15m`:** its trades with both `opened_at` and `closed_at` between the later start of the two books and the moment of judgement, against the judged book's trades in the same window.
+- **Open trades of `maxprofit_weekly` and `trend_daily`** (added on 2026-12-25 Bangladesh time, before the first trade of the former and before any countable trade of the latter had closed): at the moment of judgement every open trade counts as sold then, at the last closed 1-minute price on Binance less the book's slippage and fee. It enters the average, the t-statistic and the second half like a closed trade. It does not count towards the 40 trades. Reason: these books keep their winners and sell their losers, so closed trades alone would look worse than the book is. The bar of 2.89 did not change. A profit that rests on a few trades is less certain, and the t-statistic is meant to say so.
 - **t-statistic:** ordinary one-sample: the mean of `net_pnl_pct` over closed trades, divided by its sample standard deviation over the square root of N.
 
 ## Pass: all that apply must hold
