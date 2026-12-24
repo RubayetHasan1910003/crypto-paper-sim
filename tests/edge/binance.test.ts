@@ -14,6 +14,8 @@ import {
   runCostsFirst,
   runTakeProfit,
   TAKE_PROFIT_KEY,
+  runWideStop,
+  WIDE_STOP_KEY,
   runNoJump,
   runPullback,
   runRandom,
@@ -343,6 +345,21 @@ test("take profit: buys like the breakout book and sells everything at 1.5 times
   assert.equal(sold.exit_reason, "take_profit");
   assert.ok(Math.abs(sold.exit_price! / (target * 0.9995) - 1) < 1e-9, "sold at the target, not at the peak");
   assert.ok(sold.net_pnl_usd! > 0 && db.cashGap() < 1e-4);
+});
+
+test("wide stop: buys like the breakout book, with the stop twice as far away", async () => {
+  const buy = async (key: string, run: typeof runWideStop) => {
+    db = new FakeDb(key);
+    bids = { BTCUSDT: 100, SOLUSDT: breakoutBars("", 500).at(-2)![4] };
+    bars = (s, l) => (s === "SOLUSDT" ? breakoutBars(s, l) : flatBars(s, l));
+    await run(db.asDb());
+    return db.positions[0];
+  };
+  const plain = await buy(BINANCE_KEY, runBinanceMomentum), wide = await buy(WIDE_STOP_KEY, runWideStop);
+  const entry = (p: typeof plain) => [p.symbol, p.signal_key, p.entry_price, p.notional_entry_usd, p.take_profit_price];
+  assert.deepEqual(entry(wide), entry(plain));
+  assert.equal(wide.trail_pct, plain.trail_pct * 2);
+  assert.ok(Math.abs(wide.trailing_stop_price / wide.entry_price - (1 - wide.trail_pct / 100)) < 1e-9);
 });
 
 test("daily trend: a trade that was already far enough up gets the new stop without a new high", async () => {

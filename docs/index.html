@@ -126,6 +126,8 @@ a{color:var(--binance)}
       <dt>Binance, no jumps</dt><dd>The same as Binance coins, but it skips a coin that is already 10% or more above its lowest price of the last 24 hours. Comparing the two shows what that one rule is worth.</dd>
       <dt>Binance, costs first</dt><dd>Buys the same way as Binance coins. Once a coin is up 1%, its stop moves up to where the sale covers all costs, so a small gain is not given back as a loss. A sudden fall can still sell below the stop.</dd>
       <dt>Binance, take profit</dt><dd>Buys the same way as Binance coins, but sells everything at a fixed profit target: 1.5 times as far above the buy price as the stop starts below it. It wins sooner and gives up the rest of a big rise.</dd>
+      <dt>Binance, wide stop</dt><dd>Buys the same way as Binance coins, but its stop is twice as far away. It survives small dips that would have sold the others, and loses about twice as much when a coin really falls.</dd>
+      <dt>Max profit</dt><dd>Puts the whole $500 into the four coins that rose most over the last 30 days, and checks that list every Monday. It only does so while Bitcoin is above its 50-day average. Below that it sells everything and waits in cash, which can last for weeks. There is no stop, so it can fall far.</dd>
       <dt>Random picks (control)</dt><dd>Buys by lottery and sells by the same rules as the breakout strategy. It is not meant to earn money: a strategy that cannot beat it is not choosing any better than luck.</dd>
       <dt>Daily trend</dt><dd>Buys when a day closes above the highest price of the last 20 days and holds for days or weeks. Its stop is far away, but once the price has risen as far as that distance, the stop moves up to where the sale covers all costs.</dd>
       <dt>Whale</dt><dd>A wallet that trades large amounts. The whale copy strategies follow them.</dd>
@@ -151,6 +153,7 @@ const NAMES = {
   nojump_15m: ["Binance, no jumps", "--binance", true],
   costsfirst_15m: ["Binance, costs first", "--binance", "dots"],
   takeprofit_15m: ["Binance, take profit", "--binance", "dashdot"],
+  widestop_15m: ["Binance, wide stop", "--binance", "long"], maxprofit_weekly: ["Max profit", "--trend", true],
   random_15m: ["Random picks (control)", "--random", true], btc: ["Holding BTC", "--btc"],
 };
 // Per blockchain: name, DexScreener network, wallet explorer.
@@ -165,8 +168,8 @@ const COMPANIES = {
   MSTRB: "Strategy", CRCLB: "Circle", SNDKB: "SanDisk", PLTRB: "Palantir", NFLXB: "Netflix", HOODB: "Robinhood", BABAB: "Alibaba", ASMLB: "ASML",
 };
 const GOAL_TRADES = 100, GOAL_DAYS = 60, STALE_MIN = 15;
-// The slow book trades rarely, so it is judged later and on fewer trades.
-const goals = (key) => (key === "trend_daily" ? [40, 180] : [GOAL_TRADES, GOAL_DAYS]);
+// The slow books trade rarely, so they are judged later and on fewer trades.
+const goals = (key) => (key === "trend_daily" || key === "maxprofit_weekly" ? [40, 180] : [GOAL_TRADES, GOAL_DAYS]);
 // Copying whales lost money, so these books stopped buying on 24 Dec 2026. They still record what whales do.
 const stopped = (key) => key in CHAIN_OF;
 const $ = (id) => document.getElementById(id);
@@ -180,7 +183,7 @@ const when = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", day: "nu
 const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", day: "numeric", month: "short" });
 const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "numeric", minute: "2-digit", hour12: true });
 const price = (v) => "$" + Number(v).toLocaleString("en-US", { maximumSignificantDigits: 5 });
-const keyLine = (name) => { const n = el("i", { className: "key" }); const c = `var(${NAMES[name][1]})`; n.style.background = NAMES[name][2] === "dashdot" ? `linear-gradient(90deg,${c} 0 55%,transparent 55% 75%,${c} 75% 90%,transparent 90%)` : NAMES[name][2] === "dots" ? `repeating-linear-gradient(90deg,${c} 0 2px,transparent 2px 5px)` : NAMES[name][2] ? `repeating-linear-gradient(90deg,${c} 0 4px,transparent 4px 6px)` : c; return n; };
+const keyLine = (name) => { const n = el("i", { className: "key" }); const c = `var(${NAMES[name][1]})`; n.style.background = NAMES[name][2] === "long" ? `linear-gradient(90deg,${c} 0 40%,transparent 40% 60%,${c} 60%)` : NAMES[name][2] === "dashdot" ? `linear-gradient(90deg,${c} 0 55%,transparent 55% 75%,${c} 75% 90%,transparent 90%)` : NAMES[name][2] === "dots" ? `repeating-linear-gradient(90deg,${c} 0 2px,transparent 2px 5px)` : NAMES[name][2] ? `repeating-linear-gradient(90deg,${c} 0 4px,transparent 4px 6px)` : c; return n; };
 
 let data = null, btc = null, holdings = null, viewKey = "", tab = "overview";
 const hidden = new Set();
@@ -230,7 +233,7 @@ function renderPhase() {
     const fill = el("div", { className: "fill" }); fill.style.width = `${Math.min(100, (v / goal) * 100)}%`;
     return el("div", { className: "meter" }, el("div", {}, el("span", { textContent: label }), el("b", { textContent: `${Math.floor(v)} of ${goal}` })), el("div", { className: "track" }, fill));
   };
-  const waiting = `Results so far are practice for the bot itself. Each strategy starts its real test on its own, once it has run without faults, with a fresh $500. It then needs ${GOAL_TRADES} trades and ${GOAL_DAYS} days (the slow daily trend: 40 trades and 180 days). Old results are archived.`;
+  const waiting = `Results so far are practice for the bot itself. Each strategy starts its real test on its own, once it has run without faults, with a fresh $500. It then needs ${GOAL_TRADES} trades and ${GOAL_DAYS} days (the slow daily trend and Max profit: 40 trades and 180 days). Old results are archived.`;
   if (!on.length) return box.replaceChildren(el("h2", { textContent: "Trial phase" }), el("p", { className: "sub", textContent: waiting }));
   box.replaceChildren(el("h2", { textContent: "Progress towards a verdict" }),
     el("p", { className: "sub", textContent: "Until both goals are met, good or bad results can easily be luck." }),
@@ -245,7 +248,7 @@ function renderCards() {
     const open = data.trades.filter((t) => t.key === s.key && t.status === "open").length;
     const stat = (k, v) => el("div", {}, el("dt", { textContent: k }), el("dd", { textContent: v }));
     return el("section", { className: "card" },
-      el("div", { className: "name" }, keyLine(s.key), NAMES[s.key][0], el("span", { className: "sub", textContent: stopped(s.key) ? "Stopped" : (s.measuring ?? data.measuring) ? "" : "Trial" })),
+      el("div", { className: "name" }, keyLine(s.key), NAMES[s.key][0], el("span", { className: "sub", textContent: stopped(s.key) ? "Stopped" : s.key === "maxprofit_weekly" && !open ? "Waiting in cash" : (s.measuring ?? data.measuring) ? "" : "Trial" })),
       el("div", { className: "hero", textContent: usd(s.equity) }),
       el("p", { className: tone(gain), textContent: `${signed(gain)} (${pct((gain / s.initial) * 100)}) since the start` }),
       el("dl", {}, stat("Won / lost", `${s.wins} / ${s.losses}`), stat("Win rate", done ? `${Math.round((s.wins / done) * 100)}%` : "No trades"),
@@ -292,7 +295,7 @@ function renderChart() {
   }
   for (const n of names) {
     const c = `var(${NAMES[n][1]})`, last = S[n].at(-1);
-    g.append(svg("path", { d: "M" + S[n].map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("L"), fill: "none", stroke: c, "stroke-dasharray": NAMES[n][2] === "dashdot" ? "9 5 0.1 5" : NAMES[n][2] === "dots" ? "0.1 5" : NAMES[n][2] ? "5 4" : "none", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }),
+    g.append(svg("path", { d: "M" + S[n].map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("L"), fill: "none", stroke: c, "stroke-dasharray": NAMES[n][2] === "long" ? "14 6" : NAMES[n][2] === "dashdot" ? "9 5 0.1 5" : NAMES[n][2] === "dots" ? "0.1 5" : NAMES[n][2] ? "5 4" : "none", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }),
       svg("circle", { cx: X(last[0]), cy: Y(last[1]), r: 4, fill: c, stroke: "var(--card)", "stroke-width": 2 }));
   }
   const cross = svg("line", { y1: T, y2: H - B, stroke: "var(--ink2)", visibility: "hidden" }); g.append(cross);
@@ -318,7 +321,7 @@ function exitText(r) {
   if (!r) return "Not sold yet";
   if (r.startsWith("whale_exit")) return "A copied whale sold";
   if (r.startsWith("time_stop")) return "Held for the maximum time";
-  return { trailing_stop: "Price fell back to the trailing stop", trailing_reversal: "Price fell back to the trailing stop", take_profit: "Reached the profit target", liquidity_rug_guard: "Money drained from the pool", data_unavailable_writeoff: "No price data for hours, written off" }[r] || r;
+  return { trailing_stop: "Price fell back to the trailing stop", trailing_reversal: "Price fell back to the trailing stop", take_profit: "Reached the profit target", market_filter: "Bitcoin fell below its 50-day average", rotated_out: "No longer one of the four strongest coins", liquidity_rug_guard: "Money drained from the pool", data_unavailable_writeoff: "No price data for hours, written off" }[r] || r;
 }
 /** Rebuilds the mid-market prices from the cost model, so price move and costs can be shown apart. */
 function split(t) {
@@ -419,7 +422,7 @@ function renderHoldings() {
       cell("Price now", "n", p ? price(p.bid) : "No price yet", ...(p ? [el("small", { textContent: `${old ? "Old price, from " + when.format(p.at) : "Updated " + time.format(p.at)}` })] : [])),
       cell("Worth now", "n", now ? usd(now.worth) : "–", el("small", { textContent: `${money(Number(t.notional_entry_usd) + Number(t.entry_fee_usd))} paid` })),
       cell("Bought", "", when.format(Date.parse(t.opened_at)), el("small", { textContent: `at ${price(t.entry_price)}, held ${held(t)}` })),
-      cell("Trailing stop", "", price(stop), el("small", { textContent: !p ? "sells if price falls to this" : p.bid <= stop ? "reached, sells at the next check" : `${((1 - stop / p.bid) * 100).toFixed(1)}% below the price now` })),
+      cell("Trailing stop", "", stop ? price(stop) : "None", el("small", { textContent: !stop ? "sells at the weekly check or in a falling market" : !p ? "sells if price falls to this" : p.bid <= stop ? "reached, sells at the next check" : `${((1 - stop / p.bid) * 100).toFixed(1)}% below the price now` })),
       cell("Profit target", "", t.take_profit_price ? price(t.take_profit_price) : "None", ...(p && t.take_profit_price ? [el("small", { textContent: `${((t.take_profit_price / p.bid - 1) * 100).toFixed(0)}% above the price now` })] : [])));
   });
   const heads = ["Coin", "Unrealized PnL", "Price now", "Worth now", "Bought", "Trailing stop", "Profit target"].map((h, i) => el("th", { className: i > 0 && i < 4 ? "n" : "", textContent: h }));
@@ -441,7 +444,7 @@ function renderTrades() {
       cell("", "n", el("b", { className: open ? "" : tone(t.net_pnl_usd), textContent: open ? "Holding" : signed(t.net_pnl_usd) }), el("small", { textContent: open ? `${usd(t.notional_entry_usd)} in` : pct(t.net_pnl_pct) })),
       cell("Price move", "n", open ? "–" : signed(s.move)), cell("Costs", "n", open ? "–" : usd(s.costs)),
       cell("Bought", "", when.format(Date.parse(t.opened_at)), el("small", { textContent: `at ${price(t.entry_price)}, held ${held(t)}` })),
-      cell("Sold", "", open ? "Not sold yet" : when.format(Date.parse(t.closed_at)), el("small", { textContent: open ? `will sell if the price falls to ${price(t.trailing_stop_price)}` : `at ${price(t.exit_price)}` })),
+      cell("Sold", "", open ? "Not sold yet" : when.format(Date.parse(t.closed_at)), el("small", { textContent: open ? Number(t.trailing_stop_price) ? `will sell if the price falls to ${price(t.trailing_stop_price)}` : "no stop, checked every week" : `at ${price(t.exit_price)}` })),
       cell("", "wide", open ? "–" : exitText(t.exit_reason)));
   });
   $("trades").replaceChildren(el("thead", {}, el("tr", {}, ...["Coin", "Result", "Price move", "Costs", "Bought", "Sold", "Why it ended"].map((h, i) => el("th", { className: i > 0 && i < 4 ? "n" : "", textContent: h })))), el("tbody", {}, ...rows));
@@ -476,7 +479,7 @@ const moved = (m, a, b) => {
   if (own == null) return "no price";
   return el("span", {}, el("span", { className: tone(own), textContent: pct(own) }), ...(btcMove == null || m.symbol === "BTC" ? [] : [el("span", { className: "sub", textContent: ` ${pct(btcMove)}` })]));
 };
-const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["trend", "Daily trend"], ["nojump", "No jumps"], ["costsfirst", "Costs first"], ["takeprofit", "Take profit"], ["random", "Random"], ["stocks", "Stocks"], ...ON_CHAIN];
+const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["trend", "Daily trend"], ["nojump", "No jumps"], ["costsfirst", "Costs first"], ["takeprofit", "Take profit"], ["widestop", "Wide stop"], ["maxprofit", "Max profit"], ["random", "Random"], ["stocks", "Stocks"], ...ON_CHAIN];
 
 // Column: [heading, render, sort key or null, class]
 const VIEWS = {
@@ -492,7 +495,7 @@ const VIEWS = {
       const m = t.signal_meta, chain = CHAIN_OF[t.strategy_key.split("__")[0]], s = t.status === "open" ? null : split(asTrade(t));
       const whales = (m.copied_whales || []).flatMap((w, i) => (i ? [", ", wallet(w, chain)] : [wallet(w, chain)]));
       return [["Why it was bought", t.entry_reason], ["Money put in", money(t.notional_entry_usd)], ["Buy price", price(t.entry_price)], ["Sell price", t.exit_price ? price(t.exit_price) : "–"],
-        ["Highest price seen", price(t.highest_price)], [Number(t.trailing_stop_price) > t.highest_price * (1 - t.trail_pct / 100) * 1.0001 ? "Stop, raised to cover all costs" : `Trailing stop (${Number(t.trail_pct)}% below the high)`, price(t.trailing_stop_price)], ["Profit target", t.take_profit_price ? price(t.take_profit_price) : "None"],
+        ["Highest price seen", price(t.highest_price)], Number(t.trailing_stop_price) === 0 ? ["Trailing stop", "None"] : [Number(t.trailing_stop_price) > t.highest_price * (1 - t.trail_pct / 100) * 1.0001 ? "Stop, raised to cover all costs" : `Trailing stop (${Number(t.trail_pct)}% below the high)`, price(t.trailing_stop_price)], ["Profit target", t.take_profit_price ? price(t.take_profit_price) : "None"],
         ["Fees", money(Number(t.entry_fee_usd) + Number(t.exit_fee_usd))], ...(s ? [["Price move (estimate)", signed(s.move)], ["All costs (estimate)", usd(s.costs)]] : []),
         ...(m.liquidity_usd ? [["Money in the pool", money(m.liquidity_usd)]] : []), ...(m.signal_age_sec != null ? [["Bought how long after the signal", duration(m.signal_age_sec)]] : []),
         ...(m.copied_buys ? [["Most sold by one copied whale", `${Math.round(Math.max(0, ...Object.entries(m.whale_sold || {}).map(([a, v]) => (m.copied_buys[a] > 0 ? (v / m.copied_buys[a]) * 100 : 0))))}% (the bot sells at 50%)`]] : []),

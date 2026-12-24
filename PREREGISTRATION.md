@@ -18,6 +18,8 @@ Does any of these books make money after costs, and more than simply holding BTC
 | `nojump_15m` (added on 2026-12-24, before its first run) | the same 40 coins | the 15m breakout of `binance_momentum_15m` with the same costs and exits, but no coin whose signal candle closes 10% or more above the lowest price of the 24 hours before that candle |
 | `costsfirst_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`; once the highest price is 1% above the entry, the stop is at least 0.1% above the price that covers all costs |
 | `takeprofit_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`, plus a profit target: everything is sold once the price is 1.5 times the trail % above the entry |
+| `widestop_15m` (added on 2026-12-25, before its first run) | the same 40 coins | buys, costs and 36h limit of `binance_momentum_15m`, with the trail % doubled (3.6% to 12%) |
+| `maxprofit_weekly` (added on 2026-12-25, before its first run) | the same 40 coins | while BTC's last daily close is above its 50-day average: the 4 coins that rose most over the last 30 closed days, a quarter of the account each, rechecked in the first run after Monday 00:00 UTC. Otherwise all cash. No stop |
 | `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart |
 
 Spot only. No futures and no leverage.
@@ -25,7 +27,7 @@ Spot only. No futures and no leverage.
 ## Rules
 
 - Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen: the two breakout books at commit `26dca0d` (their periods began 2026-12-23 13:37 UTC), the four whale books, `trend_daily` and `random_15m` at `f561bfe`, which was live before any of their periods began. The pullback book is frozen at `02d452b`; replaying live data showed that neither this nor the later books changed a breakout or pullback decision. The dashboard may change. A bug that changes trades ends the epoch of the affected books and starts a new one. Parameters are not tuned on epoch 2 data.
-- Each book is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence". `trend_daily` trades rarely, so it needs 40 trades and 180 days, with a limit of 365 days.
+- Each book is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence". `trend_daily` and `maxprofit_weekly` trade rarely, so they need 40 trades and 180 days, with a limit of 365 days.
 - Looking at the scoreboard earlier is fine. Stopping early because it looks good is not.
 - If the database nears 400 MB, export and then remove only wallets unseen for 30 days with fewer than 3 completed round trips, plus lots untouched for 30 days. No other data is removed during the epoch.
 
@@ -37,6 +39,9 @@ Spot only. No futures and no leverage.
 - **Added on 2026-12-24: `costsfirst_15m`.** The user's priority is not to turn a small gain into a loss. A replay of about 16 days earned the same as the breakout rule (+$63 against +$66 over all signals) with more winners (69% against 42%), so the expectation is a smoother result, not a larger one. That history proves nothing; only trades made after the start count. Frozen at commit `5e76ec6`. No trial phase.
 
 - **Added on 2026-12-24: `takeprofit_15m`.** The user wants to test selling at a set profit instead of waiting for the price to turn, and accepts a smaller result. The 1.5 is a round guess that was not replayed. A replay of about 16 days with a much closer target ($0.50 on a $75 trade) had lost money (-$17 against +$66, with 71% winners against 42%), so more winners but a smaller result is expected. Only trades made after the start count. If a candle touches both the stop and the target, the stop counts. Frozen at commit `c43ab00`. No trial phase.
+
+- **Added on 2026-12-25 (Bangladesh time, still 24 December in UTC): `widestop_15m`.** The idea came from the first day: 11 of 12 coins sold by the breakout book stood higher hours later, in a market that rose about 6%. That is one rising day and proves nothing. Doubling is a round guess that was not replayed. The loss per losing trade should be about twice as large. No trial phase.
+- **Added on 2026-12-25 (Bangladesh time, still 24 December in UTC): `maxprofit_weekly`.** The user wants one book that aims for the highest profit and accepts the risk: it can use the whole account and has no stop. The 50 days, 30 days and 4 coins are round guesses that were not replayed. Known before the start: BTC is about 19% below its 50-day average, so the book begins in cash and may stay there for weeks. The filter was not changed because of that. Details: coins that did not rise are not bought; a coin still among the 4 is kept without resizing; a coin it does not hold is skipped if its spread is above 25 bps; it also ranks whenever it holds nothing and the filter allows buying; if any price history fails to load, the check waits for the next run. Time in cash counts as time. No trial phase.
 
 ## How the numbers are measured
 
@@ -50,14 +55,14 @@ Written on 2026-12-24, before any book was near its verdict, to remove ambiguity
 
 ## Pass: all that apply must hold
 
-1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.84 (raised from 2.73 on 2026-12-24 for the ninth, tenth and eleventh book, before any verdict; 5% split over eleven books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
+1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.89 (raised from 2.73 on 2026-12-24 and 2026-12-25 for the ninth to thirteenth book, before any verdict; 5% split over thirteen books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
 2. Total return beats BTC over the same dates (`btc_open_usd` and `btc_close_usd` in `sim_equity_daily`).
 3. Mean net PnL % is positive in both the first and the second half of the trades.
 4. Maximum drawdown stays below 25%.
 5. For `binance_momentum_15m` and `pullback_15m`: the mean net PnL % per trade is above that of `random_15m` over the same dates. Added on 2026-12-23, before any trade of these books had closed.
-6. For `nojump_15m`, `costsfirst_15m` and `takeprofit_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
+6. For `nojump_15m`, `costsfirst_15m`, `takeprofit_15m` and `widestop_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
 
-Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With eleven attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
+Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With thirteen attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
 
 ## Context
 

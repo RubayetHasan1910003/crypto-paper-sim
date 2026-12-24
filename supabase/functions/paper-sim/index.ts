@@ -8,10 +8,12 @@ import {
   runStocksMomentum,
   runTakeProfit,
   runTrend,
+  runWideStop,
 } from "./binance.ts";
 import { SupabaseDb } from "./db.ts";
 import { runBaseWhaleCopy, runBnbWhaleCopy, runEthWhaleCopy, runSolanaWhaleCopy } from "./dex.ts";
 import { errorText } from "./http.ts";
+import { runMaxProfit } from "./rotation.ts";
 
 const STRATEGIES: Record<string, (db: SupabaseDb) => Promise<string>> = {
   binance_momentum_15m: runBinanceMomentum,
@@ -22,6 +24,8 @@ const STRATEGIES: Record<string, (db: SupabaseDb) => Promise<string>> = {
   nojump_15m: runNoJump,
   costsfirst_15m: runCostsFirst,
   takeprofit_15m: runTakeProfit,
+  widestop_15m: runWideStop,
+  maxprofit_weekly: runMaxProfit,
   solana_whale_copy: runSolanaWhaleCopy,
   bnb_whale_copy: runBnbWhaleCopy,
   base_whale_copy: runBaseWhaleCopy,

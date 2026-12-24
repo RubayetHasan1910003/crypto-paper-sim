@@ -35,6 +35,7 @@ export const RANDOM_KEY = "random_15m";
 export const NO_JUMP_KEY = "nojump_15m";
 export const COSTS_FIRST_KEY = "costsfirst_15m";
 export const TAKE_PROFIT_KEY = "takeprofit_15m";
+export const WIDE_STOP_KEY = "widestop_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -71,7 +72,7 @@ async function binanceGet(path: string): Promise<unknown> {
   throw lastErr;
 }
 
-async function fetchKlines(symbol: string, interval: Interval, limit: number, startMs?: number): Promise<Candle[]> {
+export async function fetchKlines(symbol: string, interval: Interval, limit: number, startMs?: number): Promise<Candle[]> {
   const start = startMs === undefined ? "" : `&startTime=${startMs}`;
   const raw = (await binanceGet(`klines?symbol=${symbol}&interval=${interval}&limit=${limit}${start}`)) as unknown[][];
   return raw.map((r) => ({
@@ -201,6 +202,14 @@ export function evaluateTakeProfit(sym: string, candles: Candle[], q: BookQuote,
   return { ...signal, takeProfitPct, reason: `${signal.reason} | target +${takeProfitPct.toFixed(2)}%` };
 }
 
+/** The breakout rule with its stop twice as far away. The factor was fixed on 2026-12-25 without testing alternatives. */
+export function evaluateWideStop(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  const signal = evaluateBreakout(sym, candles, q, nowMs);
+  if (!signal) return null;
+  const trailPct = round4(signal.trailPct * 2);
+  return { ...signal, trailPct, reason: `${signal.reason}, doubled to ${trailPct.toFixed(2)}%` };
+}
+
 /**
  * Buys the first green candle after a dip in an uptrend, while the price is still below its recent high.
  * The breakout rule buys above that high instead. The numbers are round guesses, fixed on 2026-12-23
@@ -267,7 +276,7 @@ export function evaluatePullback(sym: string, candles: Candle[], q: BookQuote, n
   };
 }
 
-const DAY_MS = 24 * 60 * MINUTE_MS;
+export const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Daily candles close at 00:00 UTC. Only then is there anything new to look for. */
 const TREND_WINDOW_MS = 2 * 60 * MINUTE_MS;
 const TREND_LOOKBACK = 20;
@@ -355,7 +364,7 @@ export function evaluateRandom(sym: string, candles: Candle[], q: BookQuote, now
   };
 }
 
-async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>> {
+export async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>> {
   const quotes = new Map<string, BookQuote>();
   for (const b of (await binanceGet("ticker/bookTicker")) as Array<Record<string, unknown>>) {
     const symbol = String(b.symbol ?? "");
@@ -369,11 +378,26 @@ async function fetchQuotes(needed: Set<string>): Promise<Map<string, BookQuote>>
   return quotes;
 }
 
+/** The coins every Binance book chooses from: the core and the most traded others. */
+export const scannedCoins = async (): Promise<string[]> =>
+  selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>);
+
+/** Daily candles for many coins. Fails as a whole if one coin fails. */
+export async function fetchDailyBars(symbols: string[], days: number): Promise<Map<string, Candle[]>> {
+  const out = new Map<string, Candle[]>();
+  for (let i = 0; i < symbols.length; i += 6) {
+    const batch = symbols.slice(i, i + 6);
+    const loaded = await Promise.all(batch.map((sym) => fetchKlines(sym, "1d", days)));
+    loaded.forEach((candles, j) => out.set(batch[j], candles));
+  }
+  return out;
+}
+
 const COINS: Book = {
   key: BINANCE_KEY,
   cfg: BINANCE_CFG,
   noun: "coins",
-  candidates: async () => selectCandidates((await binanceGet("ticker/24hr")) as Array<Record<string, unknown>>),
+  candidates: scannedCoins,
   evaluate: evaluateBreakout,
   interval: "15m",
   bars: KLINE_LIMIT,
@@ -386,6 +410,7 @@ const NO_JUMP: Book = { ...COINS, key: NO_JUMP_KEY, evaluate: evaluateNoJump };
 const COSTS_FIRST: Book = { ...COINS, key: COSTS_FIRST_KEY, cfg: { ...BINANCE_CFG, lockCosts: 1 } };
 /** Buys exactly like COINS, but sells everything at a profit target. */
 const TAKE_PROFIT: Book = { ...COINS, key: TAKE_PROFIT_KEY, evaluate: evaluateTakeProfit };
+const WIDE_STOP: Book = { ...COINS, key: WIDE_STOP_KEY, evaluate: evaluateWideStop };
 const TREND: Book = {
   key: TREND_KEY,
   cfg: TREND_CFG,
@@ -507,3 +532,5 @@ export const runCostsFirst = (db: SupabaseDb): Promise<string> =>
   runCycle(db, COSTS_FIRST_KEY, (lease) => decide(COSTS_FIRST, db, lease));
 export const runTakeProfit = (db: SupabaseDb): Promise<string> =>
   runCycle(db, TAKE_PROFIT_KEY, (lease) => decide(TAKE_PROFIT, db, lease));
+export const runWideStop = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, WIDE_STOP_KEY, (lease) => decide(WIDE_STOP, db, lease));
