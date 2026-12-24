@@ -50,10 +50,19 @@ export function closePosition(
   else portfolio.losses_count += 1;
 }
 
-function ratchet(pos: Position, high: number): void {
-  if (high <= pos.highest_price) return;
-  pos.highest_price = high;
-  pos.trailing_stop_price = Math.max(pos.trailing_stop_price, high * (1 - pos.trail_pct / 100));
+/** Locks in a little more than the costs, so that a trade saved this way does not end at zero. */
+const LOCK_CUSHION = 0.001;
+
+function ratchet(cfg: EngineConfig, pos: Position, high: number): void {
+  if (high > pos.highest_price) {
+    pos.highest_price = high;
+    pos.trailing_stop_price = Math.max(pos.trailing_stop_price, high * (1 - pos.trail_pct / 100));
+  }
+  if (cfg.lockCosts && pos.highest_price >= pos.entry_price * (1 + pos.trail_pct / 100)) {
+    const kept = pos.quantity * (1 - cfg.slippageBps / 10000) * (1 - cfg.feeRate);
+    const coversCosts = (pos.notional_entry_usd + pos.entry_fee_usd) / kept;
+    pos.trailing_stop_price = Math.max(pos.trailing_stop_price, coversCosts * (1 + LOCK_CUSHION));
+  }
 }
 
 /**
@@ -81,7 +90,7 @@ export function applyCandles(
       closePosition(cfg.feeRate, portfolio, pos, pos.take_profit_price * slip, "take_profit", c.closeTimeMs);
       return true;
     }
-    ratchet(pos, c.high);
+    ratchet(cfg, pos, c.high);
     // The close comes after the high, so a close under the new stop means the stop was crossed.
     if (c.close <= pos.trailing_stop_price) {
       closePosition(cfg.feeRate, portfolio, pos, pos.trailing_stop_price * slip, "trailing_reversal", c.closeTimeMs);
@@ -115,7 +124,7 @@ export function applyQuote(
     closePosition(feeRate, portfolio, pos, pos.take_profit_price * (1 - cfg.slippageBps / 10000), "take_profit", nowMs);
     return true;
   }
-  if (opts.raiseStop) ratchet(pos, quote.bidPrice);
+  if (opts.raiseStop) ratchet(cfg, pos, quote.bidPrice);
   if (nowMs - Date.parse(pos.opened_at) >= cfg.maxHoldHours * 3600_000) {
     closePosition(feeRate, portfolio, pos, fill, `time_stop_${Math.trunc(cfg.maxHoldHours)}h`, nowMs);
     return true;

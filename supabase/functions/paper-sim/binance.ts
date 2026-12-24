@@ -46,7 +46,7 @@ export const STOCKS_CFG: EngineConfig = { ...BINANCE_CFG, slippageBps: 15.0 };
 
 type Interval = "1m" | "15m" | "1d";
 /** Days to weeks instead of hours. The time limit only stops a trade from being held for ever. */
-export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24 };
+export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24, lockCosts: true };
 
 const MINUTE_MS = 60_000;
 const BAR_MS = 15 * MINUTE_MS;

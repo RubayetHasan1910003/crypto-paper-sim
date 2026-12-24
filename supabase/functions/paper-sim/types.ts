@@ -81,6 +81,8 @@ export interface EngineConfig {
   maxOpenPositions: number;
   minNotionalUsd: number;
   maxHoldHours: number;
+  /** Once the price has risen as far as the stop trails, keep the stop where a sale covers all costs. */
+  lockCosts?: boolean;
 }
 
 export interface DexSwap {

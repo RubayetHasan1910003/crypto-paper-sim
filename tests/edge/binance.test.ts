@@ -238,6 +238,42 @@ const afterRise = (pct: number, barsAgo: number) => (s: string, l: number): Klin
   return out;
 };
 
+test("daily trend: after a rise as large as the trail, the stop covers all costs; other books are unchanged", async () => {
+  const play = async (key: string, run: typeof runTrend, high: number) => {
+    db = new FakeDb(key);
+    clock.now = T0;
+    db.hold({ symbol: "SOLUSDT", trail_pct: 25, trailing_stop_price: 75 });
+    bids = { BTCUSDT: 100, SOLUSDT: 110 };
+    minutes = [k(T0, MIN, 100, high, 100, 110)];
+    clock.now += 3 * MIN;
+    await run(db.asDb());
+    return db.positions[0];
+  };
+  assert.equal((await play(TREND_KEY, runTrend, 124)).trailing_stop_price, 93, "not far enough yet");
+  assert.equal((await play(BINANCE_KEY, runBinanceMomentum, 126)).trailing_stop_price, 94.5, "the breakout book keeps its rule");
+  const p = await play(TREND_KEY, runTrend, 126);
+  assert.ok(p.trailing_stop_price > 100.3 && p.trailing_stop_price < 100.4, String(p.trailing_stop_price));
+
+  minutes = [k(clock.now, MIN, 110, 110, 95, 96)];
+  bids.SOLUSDT = 96;
+  clock.now += 3 * MIN;
+  await runTrend(db.asDb());
+  assert.equal(db.positions[0].status, "closed");
+  assert.ok(db.positions[0].net_pnl_usd! > 0 && db.positions[0].net_pnl_usd! < 0.15, "costs covered, nothing lost");
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+test("daily trend: a trade that was already far enough up gets the new stop without a new high", async () => {
+  db = new FakeDb(TREND_KEY);
+  db.hold({ symbol: "SOLUSDT", trail_pct: 25, highest_price: 132, trailing_stop_price: 99 });
+  bids = { BTCUSDT: 100, SOLUSDT: 110 };
+  minutes = [k(T0, MIN, 110, 111, 109, 110)];
+  clock.now += 3 * MIN;
+  await runTrend(db.asDb());
+  assert.equal(db.positions[0].status, "open");
+  assert.ok(db.positions[0].trailing_stop_price > 100.3);
+});
+
 test("no-jump: the breakout rule, minus coins already 10% above their 24-hour low", () => {
   const run = (fn: typeof evaluateNoJump, make: (s: string, l: number) => Kline[]) => {
     const candles = make("X", 500).map((r) => ({

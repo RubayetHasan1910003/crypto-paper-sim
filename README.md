@@ -15,7 +15,7 @@ Ten separate $500 books, so each result can be read on its own. Each risks at mo
 
 **Pullback** (`binance.ts`): `pullback_15m` scans the same 40 coins with the same costs and exits, but buys the first green 15m candle after a dip in an uptrend: EMA25 above EMA99, a fall of at least 1.5 ATR from the 5-hour high down to EMA25 without breaking EMA99, then a green candle of at least half an ATR on 1.2x volume that is still below that high.
 
-**Daily trend** (`binance.ts`): `trend_daily` looks once a day, just after 00:00 UTC, for a daily close above the highest price of the 20 days before it. It trails three daily ATRs behind (8% to 25%) and may hold for 60 days.
+**Daily trend** (`binance.ts`): `trend_daily` looks once a day, just after 00:00 UTC, for a daily close above the highest price of the 20 days before it. It trails three daily ATRs behind (8% to 25%) and may hold for 60 days. Once the price has risen by as much as the trail, the stop moves up to 0.1% above the price that covers all costs (`lockCosts`).
 
 **Control group** (`binance.ts`): `random_15m` buys the same 40 coins by lottery, about as often as the breakout rule fires, with the breakout book's costs and exits. It is a yardstick, not a strategy.
 
