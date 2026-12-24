@@ -36,7 +36,7 @@ Spot only. No futures and no leverage.
 
 - **Added on 2026-12-24: `costsfirst_15m`.** The user's priority is not to turn a small gain into a loss. A replay of about 16 days earned the same as the breakout rule (+$63 against +$66 over all signals) with more winners (69% against 42%), so the expectation is a smoother result, not a larger one. That history proves nothing; only trades made after the start count. Frozen at commit `5e76ec6`. No trial phase.
 
-- **Added on 2026-12-24: `takeprofit_15m`.** The user wants to test selling at a set profit instead of waiting for the price to turn, and accepts a smaller result. The 1.5 is a round guess that was not replayed. A replay of about 16 days with a much closer target ($0.50 on a $75 trade) had lost money (-$17 against +$66, with 71% winners against 42%), so more winners but a smaller result is expected. Only trades made after the start count. If a candle touches both the stop and the target, the stop counts. No trial phase.
+- **Added on 2026-12-24: `takeprofit_15m`.** The user wants to test selling at a set profit instead of waiting for the price to turn, and accepts a smaller result. The 1.5 is a round guess that was not replayed. A replay of about 16 days with a much closer target ($0.50 on a $75 trade) had lost money (-$17 against +$66, with 71% winners against 42%), so more winners but a smaller result is expected. Only trades made after the start count. If a candle touches both the stop and the target, the stop counts. Frozen at commit `c43ab00`. No trial phase.
 
 ## How the numbers are measured
 
