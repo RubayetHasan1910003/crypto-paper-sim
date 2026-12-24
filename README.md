@@ -4,7 +4,7 @@ Paper trading only: no real orders, no wallets, no exchange keys, no futures. It
 
 ## Strategies
 
-Eleven separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
+Twelve separate $500 books, so each result can be read on its own. Each risks at most 15% of equity per trade and holds at most 4 trades.
 
 **Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
 
@@ -13,6 +13,7 @@ Eleven separate $500 books, so each result can be read on its own. Each risks at
 
 - `nojump_15m`: the same as `binance_momentum_15m`, but it skips coins already 10% or more above their 24-hour low. The pair shows what that one rule is worth.
 - `costsfirst_15m`: buys the same as `binance_momentum_15m`, but once a coin is up 1% its stop is at least where a sale covers all costs (`lockCosts`).
+- `takeprofit_15m`: buys the same as `binance_momentum_15m`, but sells everything at a profit target 1.5 times as far away as the stop.
 
 **Pullback** (`binance.ts`): `pullback_15m` scans the same 40 coins with the same costs and exits, but buys the first green 15m candle after a dip in an uptrend: EMA25 above EMA99, a fall of at least 1.5 ATR from the 5-hour high down to EMA25 without breaking EMA99, then a green candle of at least half an ATR on 1.2x volume that is still below that high.
 
@@ -68,12 +69,12 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 018 (005 was withdrawn), and the bot function from commit `5e76ec6` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 018 again is harmless, but do not rerun 004 to 017 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 019 (005 was withdrawn), and the bot function from commit `5e76ec6` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 019 again is harmless, but do not rerun 004 to 018 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
-select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'nojump_15m', 'costsfirst_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
+select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'nojump_15m', 'costsfirst_15m', 'takeprofit_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
 select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m'])$$);
 select cron.schedule('paper-sim-solana', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
 select cron.schedule('paper-sim-bnb', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);

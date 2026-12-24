@@ -1,5 +1,14 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { runBinanceMomentum, runCostsFirst, runNoJump, runPullback, runRandom, runStocksMomentum, runTrend } from "./binance.ts";
+import {
+  runBinanceMomentum,
+  runCostsFirst,
+  runNoJump,
+  runPullback,
+  runRandom,
+  runStocksMomentum,
+  runTakeProfit,
+  runTrend,
+} from "./binance.ts";
 import { SupabaseDb } from "./db.ts";
 import { runBaseWhaleCopy, runBnbWhaleCopy, runEthWhaleCopy, runSolanaWhaleCopy } from "./dex.ts";
 import { errorText } from "./http.ts";
@@ -12,6 +21,7 @@ const STRATEGIES: Record<string, (db: SupabaseDb) => Promise<string>> = {
   random_15m: runRandom,
   nojump_15m: runNoJump,
   costsfirst_15m: runCostsFirst,
+  takeprofit_15m: runTakeProfit,
   solana_whale_copy: runSolanaWhaleCopy,
   bnb_whale_copy: runBnbWhaleCopy,
   base_whale_copy: runBaseWhaleCopy,

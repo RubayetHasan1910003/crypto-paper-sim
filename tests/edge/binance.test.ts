@@ -12,6 +12,8 @@ import {
   PULLBACK_KEY,
   runBinanceMomentum,
   runCostsFirst,
+  runTakeProfit,
+  TAKE_PROFIT_KEY,
   runNoJump,
   runPullback,
   runRandom,
@@ -302,6 +304,45 @@ test("costs first: buys like the breakout book, and from +1% the stop covers all
   assert.equal(db.positions[0].status, "closed");
   assert.ok(db.positions[0].net_pnl_usd! > 0 && db.positions[0].net_pnl_usd! < 0.15);
   assert.ok(db.cashGap() < 1e-4);
+});
+
+test("take profit: buys like the breakout book and sells everything at 1.5 times the stop distance", async () => {
+  const buy = async (key: string, run: typeof runTakeProfit) => {
+    db = new FakeDb(key);
+    clock.now = T0;
+    minutes = [];
+    bids = { BTCUSDT: 100, SOLUSDT: breakoutBars("", 500).at(-2)![4] };
+    bars = (s, l) => (s === "SOLUSDT" ? breakoutBars(s, l) : flatBars(s, l));
+    await run(db.asDb());
+    bars = flatBars;
+    return db.positions[0];
+  };
+  const entry = (p: Awaited<ReturnType<typeof buy>>) =>
+    [p.symbol, p.signal_key, p.entry_price, p.trail_pct, p.trailing_stop_price, p.notional_entry_usd];
+  const plain = await buy(BINANCE_KEY, runBinanceMomentum);
+  assert.equal(plain.take_profit_price, null);
+  const bought = await buy(TAKE_PROFIT_KEY, runTakeProfit);
+  assert.deepEqual(entry(bought), entry(plain));
+  const e = bought.entry_price, target = bought.take_profit_price!;
+  assert.ok(Math.abs((target / e - 1) * 100 - bought.trail_pct * 1.5) < 1e-3, String(target));
+
+  // One minute that peaks just under or just over the target and stays above the stop.
+  const play = async (high: number) => {
+    await buy(TAKE_PROFIT_KEY, runTakeProfit);
+    minutes = [k(T0, MIN, e, high, e, high * 0.999)];
+    bids.SOLUSDT = high * 0.999;
+    clock.now += 3 * MIN;
+    await runTakeProfit(db.asDb());
+    return db.positions[0];
+  };
+  const under = await play(target * 0.9999);
+  assert.equal(under.status, "open");
+  assert.ok(under.trailing_stop_price > e * (1 - under.trail_pct / 100), "below the target it trails as before");
+
+  const sold = await play(target * 1.05);
+  assert.equal(sold.exit_reason, "take_profit");
+  assert.ok(Math.abs(sold.exit_price! / (target * 0.9995) - 1) < 1e-9, "sold at the target, not at the peak");
+  assert.ok(sold.net_pnl_usd! > 0 && db.cashGap() < 1e-4);
 });
 
 test("daily trend: a trade that was already far enough up gets the new stop without a new high", async () => {

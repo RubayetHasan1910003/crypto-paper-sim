@@ -34,6 +34,7 @@ export const TREND_KEY = "trend_daily";
 export const RANDOM_KEY = "random_15m";
 export const NO_JUMP_KEY = "nojump_15m";
 export const COSTS_FIRST_KEY = "costsfirst_15m";
+export const TAKE_PROFIT_KEY = "takeprofit_15m";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -187,6 +188,17 @@ export function evaluateNoJump(sym: string, candles: Candle[], q: BookQuote, now
     reason: `${signal.reason} | +${risePct.toFixed(1)}% above the 24h low`,
     meta: { ...signal.meta, rise_24h_pct: round4(risePct) },
   };
+}
+
+/** The profit target, as a multiple of how far below the entry the stop starts. */
+const TARGET_PER_RISK = 1.5;
+
+/** The breakout rule with a fixed profit target. The 1.5 was fixed on 2026-12-24 without testing alternatives. */
+export function evaluateTakeProfit(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+  const signal = evaluateBreakout(sym, candles, q, nowMs);
+  if (!signal) return null;
+  const takeProfitPct = round4(signal.trailPct * TARGET_PER_RISK);
+  return { ...signal, takeProfitPct, reason: `${signal.reason} | target +${takeProfitPct.toFixed(2)}%` };
 }
 
 /**
@@ -372,6 +384,8 @@ const RANDOM: Book = { ...COINS, key: RANDOM_KEY, evaluate: evaluateRandom };
 const NO_JUMP: Book = { ...COINS, key: NO_JUMP_KEY, evaluate: evaluateNoJump };
 /** Buys exactly like COINS; only the stop differs. */
 const COSTS_FIRST: Book = { ...COINS, key: COSTS_FIRST_KEY, cfg: { ...BINANCE_CFG, lockCosts: 1 } };
+/** Buys exactly like COINS, but sells everything at a profit target. */
+const TAKE_PROFIT: Book = { ...COINS, key: TAKE_PROFIT_KEY, evaluate: evaluateTakeProfit };
 const TREND: Book = {
   key: TREND_KEY,
   cfg: TREND_CFG,
@@ -491,3 +505,5 @@ export const runNoJump = (db: SupabaseDb): Promise<string> =>
   runCycle(db, NO_JUMP_KEY, (lease) => decide(NO_JUMP, db, lease));
 export const runCostsFirst = (db: SupabaseDb): Promise<string> =>
   runCycle(db, COSTS_FIRST_KEY, (lease) => decide(COSTS_FIRST, db, lease));
+export const runTakeProfit = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, TAKE_PROFIT_KEY, (lease) => decide(TAKE_PROFIT, db, lease));

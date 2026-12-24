@@ -79,6 +79,8 @@ jobs:
             -f supabase/migrations/017_no_jump_book.sql \
             -f supabase/migrations/018_costs_first_book.sql \
             -f supabase/migrations/018_costs_first_book.sql \
+            -f supabase/migrations/019_take_profit_book.sql \
+            -f supabase/migrations/019_take_profit_book.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/news_test.sql \
             -f tests/sql/epoch_start_test.sql \

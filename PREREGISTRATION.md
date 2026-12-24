@@ -17,6 +17,7 @@ Does any of these books make money after costs, and more than simply holding BTC
 | `random_15m` (added with it) | the same 40 coins | a lottery with the breakout book's exits: the control group, never judged itself |
 | `nojump_15m` (added on 2026-12-24, before its first run) | the same 40 coins | the 15m breakout of `binance_momentum_15m` with the same costs and exits, but no coin whose signal candle closes 10% or more above the lowest price of the 24 hours before that candle |
 | `costsfirst_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`; once the highest price is 1% above the entry, the stop is at least 0.1% above the price that covers all costs |
+| `takeprofit_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`, plus a profit target: everything is sold once the price is 1.5 times the trail % above the entry |
 | `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart |
 
 Spot only. No futures and no leverage.
@@ -35,6 +36,8 @@ Spot only. No futures and no leverage.
 
 - **Added on 2026-12-24: `costsfirst_15m`.** The user's priority is not to turn a small gain into a loss. A replay of about 16 days earned the same as the breakout rule (+$63 against +$66 over all signals) with more winners (69% against 42%), so the expectation is a smoother result, not a larger one. That history proves nothing; only trades made after the start count. Frozen at commit `5e76ec6`. No trial phase.
 
+- **Added on 2026-12-24: `takeprofit_15m`.** The user wants to test selling at a set profit instead of waiting for the price to turn, and accepts a smaller result. The 1.5 is a round guess that was not replayed. A replay of about 16 days with a much closer target ($0.50 on a $75 trade) had lost money (-$17 against +$66, with 71% winners against 42%), so more winners but a smaller result is expected. Only trades made after the start count. If a candle touches both the stop and the target, the stop counts. No trial phase.
+
 ## How the numbers are measured
 
 Written on 2026-12-24, before any book was near its verdict, to remove ambiguity.
@@ -47,14 +50,14 @@ Written on 2026-12-24, before any book was near its verdict, to remove ambiguity
 
 ## Pass: all that apply must hold
 
-1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.81 (raised from 2.73 on 2026-12-24 for the ninth and tenth book, before any verdict; 5% split over ten books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
+1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.84 (raised from 2.73 on 2026-12-24 for the ninth, tenth and eleventh book, before any verdict; 5% split over eleven books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
 2. Total return beats BTC over the same dates (`btc_open_usd` and `btc_close_usd` in `sim_equity_daily`).
 3. Mean net PnL % is positive in both the first and the second half of the trades.
 4. Maximum drawdown stays below 25%.
 5. For `binance_momentum_15m` and `pullback_15m`: the mean net PnL % per trade is above that of `random_15m` over the same dates. Added on 2026-12-23, before any trade of these books had closed.
-6. For `nojump_15m` and `costsfirst_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
+6. For `nojump_15m`, `costsfirst_15m` and `takeprofit_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
 
-Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With ten attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
+Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With eleven attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
 
 ## Context
 
