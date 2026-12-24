@@ -29,7 +29,7 @@ Spot only. No futures and no leverage.
 
 - **Stopped early, 2026-12-24: the four whale books.** After 22 closed trades (5 won, -$45.28, of which about -$20 before costs) they stopped buying. They count as failed, not as unfinished, and their losses stay in the record. Trades still open are sold under the old rules. Whale data is still collected; copying again needs a new pre-registration, tested only on trades made after it. They still count when the bar below is split over all books, although fewer now compete.
 
-- **Added on 2026-12-24: `nojump_15m`.** The idea came from a losing trade (RVN), and a replay of 8 to 23 December then supported it: 162 breakout signals in coins already up 10% averaged -0.56%, the other 279 averaged +0.28%. That history suggested the rule, so it proves nothing; only trades made after the start count. The 10% was fixed before the replay. No trial phase: the measured period starts before its first run. The breakout book itself does not change.
+- **Added on 2026-12-24: `nojump_15m`.** The idea came from a losing trade (RVN), and a replay of 8 to 23 December then supported it: 162 breakout signals in coins already up 10% averaged -0.56%, the other 279 averaged +0.28%. That history suggested the rule, so it proves nothing; only trades made after the start count. The 10% was fixed before the replay. Frozen at commit `78880f6`. No trial phase: the measured period starts before its first run. The breakout book itself does not change.
 
 ## How the numbers are measured
 
