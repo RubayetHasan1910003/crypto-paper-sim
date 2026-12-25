@@ -488,6 +488,9 @@ test("4-hour pullback: buys just after a 4-hour close, with a wide stop, and hol
   const quote = { symbol: "X", bidPrice: last, askPrice: last * 1.0002, spreadBps: 2 };
   assert.ok(evaluateSwing("X", candles, quote, close + 29 * MIN));
   assert.equal(evaluateSwing("X", candles, quote, close + 31 * MIN), null, "too late");
+  const moved = (pct: number) => ({ ...quote, bidPrice: last * (1 + pct / 100), askPrice: last * (1 + pct / 100) });
+  for (const pct of [-1.4, 1.4]) assert.ok(evaluateSwing("X", candles, moved(pct), close + MIN), `${pct}% is close enough`);
+  for (const pct of [-1.6, 1.6]) assert.equal(evaluateSwing("X", candles, moved(pct), close + MIN), null, `${pct}% is too far`);
   assert.equal(evaluatePullback("X", candles, quote, close + MIN), null, "the 15m rule still wants volume");
 
   clock.now = close + 60 * MIN;
@@ -500,6 +503,7 @@ test("4-hour pullback: buys just after a 4-hour close, with a wide stop, and hol
   const pos = db.positions[0];
   assert.ok(pos.trail_pct >= 4 && pos.trail_pct <= 10, String(pos.trail_pct));
   assert.match(pos.entry_reason, /4h pullback/);
+  assert.ok(Math.abs(pos.notional_entry_usd + pos.entry_fee_usd - 125) < 1e-6, "a quarter of $500");
 
   clock.now += 13 * 24 * 3600_000;
   await runSwing(db.asDb());

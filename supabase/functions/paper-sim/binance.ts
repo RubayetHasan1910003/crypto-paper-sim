@@ -51,8 +51,8 @@ export const STOCKS_CFG: EngineConfig = { ...BINANCE_CFG, slippageBps: 15.0 };
 type Interval = "1m" | "15m" | "4h" | "1d";
 /** Days to weeks instead of hours. The time limit only stops a trade from being held for ever. */
 export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24, lockCosts: "trail" };
-/** Days instead of hours, at most two weeks. */
-const SWING_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 14 * 24 };
+/** Days instead of hours, at most two weeks. Four trades of a quarter each can use the whole account. */
+const SWING_CFG: EngineConfig = { ...BINANCE_CFG, maxPositionPct: 0.25, maxHoldHours: 14 * 24 };
 
 const MINUTE_MS = 60_000;
 const BAR_MS = 15 * MINUTE_MS;
@@ -219,7 +219,7 @@ export function evaluateWideStop(sym: string, candles: Candle[], q: BookQuote, n
  * without looking at what they would have earned.
  */
 export const evaluatePullback = (sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null =>
-  pullbackSignal({ label: "15m", windowMs: BAR_MS, minVolRatio: 1.2, minTrailPct: 1.8, maxTrailPct: 6 }, sym, candles, q, nowMs);
+  pullbackSignal({ label: "15m", windowMs: BAR_MS, minVolRatio: 1.2, minChasePct: -0.6, maxChasePct: 0.5, minTrailPct: 1.8, maxTrailPct: 6 }, sym, candles, q, nowMs);
 
 const FOUR_HOURS_MS = 4 * 60 * MINUTE_MS;
 /** Only this long after a 4-hour candle closes is there anything new to look for. */
@@ -231,7 +231,7 @@ const SWING_WINDOW_MS = 30 * MINUTE_MS;
  * The 4% and 10% were fixed on 2026-12-25 without testing alternatives.
  */
 export const evaluateSwing = (sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null =>
-  pullbackSignal({ label: "4h", windowMs: SWING_WINDOW_MS, minVolRatio: 0, minTrailPct: 4, maxTrailPct: 10 }, sym, candles, q, nowMs);
+  pullbackSignal({ label: "4h", windowMs: SWING_WINDOW_MS, minVolRatio: 0, minChasePct: -1.5, maxChasePct: 1.5, minTrailPct: 4, maxTrailPct: 10 }, sym, candles, q, nowMs);
 
 interface PullbackSettings {
   label: string;
@@ -239,6 +239,9 @@ interface PullbackSettings {
   windowMs: number;
   /** Volume of the signal candle against the average of the 20 before it. */
   minVolRatio: number;
+  /** How far the price may have moved since that candle closed. */
+  minChasePct: number;
+  maxChasePct: number;
   minTrailPct: number;
   maxTrailPct: number;
 }
@@ -285,7 +288,7 @@ function pullbackSignal(
   if (bodyAtr < 0.5 || volRatio < set.minVolRatio) return null;
 
   const chasePct = ((q.askPrice - sigBar.close) / sigBar.close) * 100.0;
-  if (chasePct > 0.50 || chasePct < -0.60) return null;
+  if (chasePct > set.maxChasePct || chasePct < set.minChasePct) return null;
 
   const bodyPct = ((sigBar.close - sigBar.open) / sigBar.open) * 100.0;
   const atrPct = (atr14 / q.askPrice) * 100.0;

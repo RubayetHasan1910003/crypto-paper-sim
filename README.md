@@ -4,7 +4,7 @@ Paper trading only: no real orders, no wallets, no exchange keys, no futures. It
 
 ## Strategies
 
-Sixteen separate $500 books, so each result can be read on its own. Each puts at most 15% of equity into a trade (`maxprofit_weekly`: 25%, `hold_btc`: all of it) and holds at most 4 trades.
+Sixteen separate $500 books, so each result can be read on its own. Each puts at most 15% of equity into a trade (`maxprofit_weekly` and `swing_4h`: 25%, `hold_btc`: all of it) and holds at most 4 trades.
 
 **Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
 
@@ -18,7 +18,7 @@ Sixteen separate $500 books, so each result can be read on its own. Each puts at
 
 **Pullback** (`binance.ts`): `pullback_15m` scans the same 40 coins with the same costs and exits, but buys the first green 15m candle after a dip in an uptrend: EMA25 above EMA99, a fall of at least 1.5 ATR from the 5-hour high down to EMA25 without breaking EMA99, then a green candle of at least half an ATR on 1.2x volume that is still below that high.
 
-**4-hour pullback** (`binance.ts`): `swing_4h` is the pullback rule on 4-hour candles, without the volume condition. It scans in the 30 minutes after each 4-hour close, trails 2.2 ATR behind (4% to 10%) and holds for at most 14 days.
+**4-hour pullback** (`binance.ts`): `swing_4h` is the pullback rule on 4-hour candles, without the volume condition. It scans in the 30 minutes after each 4-hour close, skips a coin that has moved more than 1.5% since, trails 2.2 ATR behind (4% to 10%) and holds for at most 14 days.
 
 **Daily trend** (`binance.ts`): `trend_daily` looks once a day, just after 00:00 UTC, for a daily close above the highest price of the 20 days before it. It trails three daily ATRs behind (8% to 25%) and may hold for 60 days. Once the price has risen by as much as the trail, the stop moves up to 0.1% above the price that covers all costs (`lockCosts`).
 
