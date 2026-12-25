@@ -4,7 +4,7 @@ Paper trading only: no real orders, no wallets, no exchange keys, no futures. It
 
 ## Strategies
 
-Fifteen separate $500 books, so each result can be read on its own. Each puts at most 15% of equity into a trade (`maxprofit_weekly`: 25%, `hold_btc`: all of it) and holds at most 4 trades.
+Sixteen separate $500 books, so each result can be read on its own. Each puts at most 15% of equity into a trade (`maxprofit_weekly`: 25%, `hold_btc`: all of it) and holds at most 4 trades.
 
 **Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
 
@@ -17,6 +17,8 @@ Fifteen separate $500 books, so each result can be read on its own. Each puts at
 - `widestop_15m`: buys the same as `binance_momentum_15m`, but its stop is twice as far away.
 
 **Pullback** (`binance.ts`): `pullback_15m` scans the same 40 coins with the same costs and exits, but buys the first green 15m candle after a dip in an uptrend: EMA25 above EMA99, a fall of at least 1.5 ATR from the 5-hour high down to EMA25 without breaking EMA99, then a green candle of at least half an ATR on 1.2x volume that is still below that high.
+
+**4-hour pullback** (`binance.ts`): `swing_4h` is the pullback rule on 4-hour candles, without the volume condition. It scans in the 30 minutes after each 4-hour close, trails 2.2 ATR behind (4% to 10%) and holds for at most 14 days.
 
 **Daily trend** (`binance.ts`): `trend_daily` looks once a day, just after 00:00 UTC, for a daily close above the highest price of the 20 days before it. It trails three daily ATRs behind (8% to 25%) and may hold for 60 days. Once the price has risen by as much as the trail, the stop moves up to 0.1% above the price that covers all costs (`lockCosts`).
 
@@ -74,13 +76,13 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 022 (005 was withdrawn), and the bot function from commit `fd7519c` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 021 and 022 again is harmless, but do not rerun 004 to 020 after them, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 023 (005 was withdrawn), and the bot function from commit `fd7519c` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 021 and 023 again is harmless, but do not rerun 004 to 020 or 022 after them, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
 select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'nojump_15m', 'costsfirst_15m', 'takeprofit_15m', 'widestop_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
-select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m', 'maxprofit_weekly', 'hold_btc'])$$);
+select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m', 'maxprofit_weekly', 'hold_btc', 'swing_4h'])$$);
 select cron.schedule('paper-sim-solana', '1-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
 select cron.schedule('paper-sim-bnb', '4-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
 select cron.schedule('paper-sim-base', '7-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);

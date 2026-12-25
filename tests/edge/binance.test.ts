@@ -6,6 +6,7 @@ import {
   evaluateBreakout,
   evaluateNoJump,
   evaluatePullback,
+  evaluateSwing,
   evaluateRandom,
   evaluateTrend,
   NO_JUMP_KEY,
@@ -18,6 +19,8 @@ import {
   WIDE_STOP_KEY,
   runNoJump,
   runPullback,
+  runSwing,
+  SWING_KEY,
   runRandom,
   runTrend,
   runStocksMomentum,
@@ -466,5 +469,43 @@ test("random: draws about one candle in 128, the same way every time, whatever t
     clock.now += BAR;
   }
   assert.match(db.positions[0].entry_reason, /^lottery pick/);
+  assert.ok(db.cashGap() < 1e-4);
+});
+
+test("4-hour pullback: buys just after a 4-hour close, with a wide stop, and holds for up to 14 days", async () => {
+  const H4 = 4 * 3600_000;
+  const close = Date.UTC(2026, 11, 26, 8);
+  // The textbook 15m dip, stretched to 4-hour candles and, as said in the rules, without extra volume.
+  const swingBars = (sym: string, limit: number): Kline[] =>
+    pullbackBars({ volume: 1e5 })(sym, limit).map((r, i) => k(close - (limit - 1 - i) * H4, H4, r[1], r[2], r[3], r[4], r[7]));
+  db = new FakeDb(SWING_KEY);
+  bars = (s, l) => (s === "SOLUSDT" ? swingBars(s, l) : flatBars(s, l).map((r, i) => k(close - (l - 1 - i) * H4, H4, r[1], r[2], r[3], r[4])));
+  clock.now = close + MIN;
+  const last = swingBars("", 500).at(-2)![4];
+  bids = { BTCUSDT: 100, SOLUSDT: last };
+
+  const candles = swingBars("", 500).map((r) => ({ openTimeMs: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: 1, closeTimeMs: r[6], quoteVolume: r[7] }));
+  const quote = { symbol: "X", bidPrice: last, askPrice: last * 1.0002, spreadBps: 2 };
+  assert.ok(evaluateSwing("X", candles, quote, close + 29 * MIN));
+  assert.equal(evaluateSwing("X", candles, quote, close + 31 * MIN), null, "too late");
+  assert.equal(evaluatePullback("X", candles, quote, close + MIN), null, "the 15m rule still wants volume");
+
+  clock.now = close + 60 * MIN;
+  await runSwing(db.asDb());
+  assert.equal(db.positions.length, 0, "no scan in the middle of a candle");
+  clock.now = close + MIN;
+  await runSwing(db.asDb());
+  await runSwing(db.asDb());
+  assert.equal(db.positions.length, 1, "one candle is bought once");
+  const pos = db.positions[0];
+  assert.ok(pos.trail_pct >= 4 && pos.trail_pct <= 10, String(pos.trail_pct));
+  assert.match(pos.entry_reason, /4h pullback/);
+
+  clock.now += 13 * 24 * 3600_000;
+  await runSwing(db.asDb());
+  assert.equal(db.positions[0].status, "open");
+  clock.now += 24 * 3600_000;
+  await runSwing(db.asDb());
+  assert.equal(db.positions[0].exit_reason, "time_stop_336h");
   assert.ok(db.cashGap() < 1e-4);
 });

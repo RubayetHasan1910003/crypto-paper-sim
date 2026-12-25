@@ -36,6 +36,7 @@ export const NO_JUMP_KEY = "nojump_15m";
 export const COSTS_FIRST_KEY = "costsfirst_15m";
 export const TAKE_PROFIT_KEY = "takeprofit_15m";
 export const WIDE_STOP_KEY = "widestop_15m";
+export const SWING_KEY = "swing_4h";
 export const BINANCE_CFG: EngineConfig = {
   feeRate: 0.001,
   slippageBps: 5.0,
@@ -47,9 +48,11 @@ export const BINANCE_CFG: EngineConfig = {
 /** Tokenized stocks trade far less, so filling an order is assumed to cost three times as much. */
 export const STOCKS_CFG: EngineConfig = { ...BINANCE_CFG, slippageBps: 15.0 };
 
-type Interval = "1m" | "15m" | "1d";
+type Interval = "1m" | "15m" | "4h" | "1d";
 /** Days to weeks instead of hours. The time limit only stops a trade from being held for ever. */
 export const TREND_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 60 * 24, lockCosts: "trail" };
+/** Days instead of hours, at most two weeks. */
+const SWING_CFG: EngineConfig = { ...BINANCE_CFG, maxHoldHours: 14 * 24 };
 
 const MINUTE_MS = 60_000;
 const BAR_MS = 15 * MINUTE_MS;
@@ -215,7 +218,38 @@ export function evaluateWideStop(sym: string, candles: Candle[], q: BookQuote, n
  * The breakout rule buys above that high instead. The numbers are round guesses, fixed on 2026-12-23
  * without looking at what they would have earned.
  */
-export function evaluatePullback(sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null {
+export const evaluatePullback = (sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null =>
+  pullbackSignal({ label: "15m", windowMs: BAR_MS, minVolRatio: 1.2, minTrailPct: 1.8, maxTrailPct: 6 }, sym, candles, q, nowMs);
+
+const FOUR_HOURS_MS = 4 * 60 * MINUTE_MS;
+/** Only this long after a 4-hour candle closes is there anything new to look for. */
+const SWING_WINDOW_MS = 30 * MINUTE_MS;
+
+/**
+ * The pullback rule on 4-hour candles: fewer trades, held for days, with a stop far enough away that costs are
+ * a small part of the risk. There is no volume condition: over 4 hours, volume mostly follows the time of day.
+ * The 4% and 10% were fixed on 2026-12-25 without testing alternatives.
+ */
+export const evaluateSwing = (sym: string, candles: Candle[], q: BookQuote, nowMs: number): EntrySignal | null =>
+  pullbackSignal({ label: "4h", windowMs: SWING_WINDOW_MS, minVolRatio: 0, minTrailPct: 4, maxTrailPct: 10 }, sym, candles, q, nowMs);
+
+interface PullbackSettings {
+  label: string;
+  /** How long after the candle closed it may still be bought. */
+  windowMs: number;
+  /** Volume of the signal candle against the average of the 20 before it. */
+  minVolRatio: number;
+  minTrailPct: number;
+  maxTrailPct: number;
+}
+
+function pullbackSignal(
+  set: PullbackSettings,
+  sym: string,
+  candles: Candle[],
+  q: BookQuote,
+  nowMs: number,
+): EntrySignal | null {
   if (q.spreadBps > 25.0) return null;
   const closed = candles.filter((c) => c.closeTimeMs < nowMs);
   if (closed.length < MIN_CLOSED_BARS) return null;
@@ -223,7 +257,7 @@ export function evaluatePullback(sym: string, candles: Candle[], q: BookQuote, n
   const sigBar = closed[closed.length - 1];
   const prior = closed.slice(-21, -1);
   const before = prior[prior.length - 1];
-  if (sigBar.open <= 0 || nowMs - sigBar.closeTimeMs > BAR_MS) return null;
+  if (sigBar.open <= 0 || nowMs - sigBar.closeTimeMs > set.windowMs) return null;
 
   // First green after red, closing in the top 40% of its range.
   const range = sigBar.high - sigBar.low;
@@ -248,21 +282,21 @@ export function evaluatePullback(sym: string, candles: Candle[], q: BookQuote, n
   const bodyAtr = (sigBar.close - sigBar.open) / atr14;
   const avgQvol = prior.reduce((a, c) => a + c.quoteVolume, 0) / prior.length;
   const volRatio = avgQvol > 0 ? sigBar.quoteVolume / avgQvol : 0;
-  if (bodyAtr < 0.5 || volRatio < 1.2) return null;
+  if (bodyAtr < 0.5 || volRatio < set.minVolRatio) return null;
 
   const chasePct = ((q.askPrice - sigBar.close) / sigBar.close) * 100.0;
   if (chasePct > 0.50 || chasePct < -0.60) return null;
 
   const bodyPct = ((sigBar.close - sigBar.open) / sigBar.open) * 100.0;
   const atrPct = (atr14 / q.askPrice) * 100.0;
-  const trailPct = round4(Math.min(6.0, Math.max(1.8, atrPct * 2.2)));
+  const trailPct = round4(Math.min(set.maxTrailPct, Math.max(set.minTrailPct, atrPct * 2.2)));
   return {
     symbol: sym,
     market: "binance_spot",
     signalKey: `${sym}:${sigBar.openTimeMs}`,
     trailPct,
     takeProfitPct: null,
-    reason: `15m pullback ${dipAtr.toFixed(1)} ATR, first green +${bodyPct.toFixed(2)}% | vol ${volRatio.toFixed(1)}x | trail ${trailPct.toFixed(2)}%`,
+    reason: `${set.label} pullback ${dipAtr.toFixed(1)} ATR, first green +${bodyPct.toFixed(2)}% | vol ${volRatio.toFixed(1)}x | trail ${trailPct.toFixed(2)}%`,
     score: round4(volRatio * 10.0 + bodyAtr),
     meta: {
       body_pct: round4(bodyPct),
@@ -404,6 +438,14 @@ const COINS: Book = {
 };
 /** The same coins, costs and exits as COINS, so the two entry rules can be compared. */
 const PULLBACK: Book = { ...COINS, key: PULLBACK_KEY, evaluate: evaluatePullback };
+const SWING: Book = {
+  ...COINS,
+  key: SWING_KEY,
+  cfg: SWING_CFG,
+  candidates: () => (Date.now() % FOUR_HOURS_MS <= SWING_WINDOW_MS ? COINS.candidates() : Promise.resolve([])),
+  evaluate: evaluateSwing,
+  interval: "4h",
+};
 const RANDOM: Book = { ...COINS, key: RANDOM_KEY, evaluate: evaluateRandom };
 const NO_JUMP: Book = { ...COINS, key: NO_JUMP_KEY, evaluate: evaluateNoJump };
 /** Buys exactly like COINS; only the stop differs. */
@@ -534,3 +576,5 @@ export const runTakeProfit = (db: SupabaseDb): Promise<string> =>
   runCycle(db, TAKE_PROFIT_KEY, (lease) => decide(TAKE_PROFIT, db, lease));
 export const runWideStop = (db: SupabaseDb): Promise<string> =>
   runCycle(db, WIDE_STOP_KEY, (lease) => decide(WIDE_STOP, db, lease));
+export const runSwing = (db: SupabaseDb): Promise<string> =>
+  runCycle(db, SWING_KEY, (lease) => decide(SWING, db, lease));

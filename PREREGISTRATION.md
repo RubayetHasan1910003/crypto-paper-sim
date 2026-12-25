@@ -21,6 +21,7 @@ Does any of these books make money after costs, and more than simply holding BTC
 | `widestop_15m` (added on 2026-12-25, before its first run) | the same 40 coins | buys, costs and 36h limit of `binance_momentum_15m`, with the trail % doubled (3.6% to 12%) |
 | `maxprofit_weekly` (added on 2026-12-25, before its first run) | the same 40 coins | while BTC's last daily close is above its 50-day average: the 4 coins that rose most over the last 30 closed days, a quarter of the account each, rechecked in the first run after Monday 00:00 UTC. Otherwise all cash. No stop |
 | `hold_btc` (added on 2026-12-25, before its first run) | BTC only | buys once with the whole account and never sells. A yardstick like `random_15m`, never judged itself |
+| `swing_4h` (added on 2026-12-25, before its first run) | the same 40 coins | the pullback rule on 4-hour candles without its volume condition, bought within 30 minutes of the close; trail 2.2 ATR between 4% and 10%; at most 14 days |
 | `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart (since they stopped buying and hold nothing, they only run on their turn) |
 
 Spot only. No futures and no leverage.
@@ -28,7 +29,7 @@ Spot only. No futures and no leverage.
 ## Rules
 
 - Bot code (`supabase/functions/paper-sim`) and thresholds stay frozen: the two breakout books at commit `26dca0d` (their periods began 2026-12-23 13:37 UTC), the four whale books, `trend_daily` and `random_15m` at `f561bfe`, which was live before any of their periods began. The pullback book is frozen at `02d452b`; replaying live data showed that neither this nor the later books changed a breakout or pullback decision. The dashboard may change. A bug that changes trades ends the epoch of the affected books and starts a new one. Parameters are not tuned on epoch 2 data.
-- Each book is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence". `trend_daily` and `maxprofit_weekly` trade rarely, so they need 40 trades and 180 days, with a limit of 365 days.
+- Each book is judged once: at the first moment it has **at least 100 closed trades and at least 60 days**. If it has fewer than 100 trades after 180 days, the verdict is "not enough evidence". `trend_daily`, `maxprofit_weekly` and `swing_4h` trade rarely, so they need 40 trades and 180 days, with a limit of 365 days.
 - Looking at the scoreboard earlier is fine. Stopping early because it looks good is not.
 - If the database nears 400 MB, export and then remove only wallets unseen for 30 days with fewer than 3 completed round trips, plus lots untouched for 30 days. No other data is removed during the epoch.
 
@@ -46,6 +47,8 @@ Spot only. No futures and no leverage.
 
 - **Added on 2026-12-25: `hold_btc`.** After two days no book had beaten holding BTC, so the user wants holding as a book of its own. That was a rising market and proves nothing: this book earns exactly what BTC does, up or down, less one purchase. It makes no choices that could be right or wrong, so it gets no verdict and the bar of 2.89 does not change. The other books are still compared with BTC over their own dates, not with this book, because it started later. Frozen at commit `fd7519c`; the commit changed no other book.
 
+- **Added on 2026-12-25: `swing_4h`.** The user wants fewer trades that are held for longer. The first two days pointed the same way: the four breakout books had lost about $21, of which about $20 were costs. The pullback rule was chosen while it was ahead (+$17 after 11 trades), which may be luck. Before the start only the number of signals was counted, never their result: with the volume condition of the 15m rule there were 2 in 60 days, and over 20 months it removed three of four signals. Four-hour volume mostly follows the time of day, so the condition was dropped. That leaves about 46 signals a month on coins that are popular today, very unevenly: few or none while the market falls. The 4%, 10%, 30 minutes and 14 days are guesses that were not replayed. It has no control group with the same exits, so it is compared with BTC only. Its open trades count at the moment of judgement, as described below for the slow books.
+
 ## How the numbers are measured
 
 Written on 2026-12-24, before any book was near its verdict, to remove ambiguity.
@@ -54,19 +57,19 @@ Written on 2026-12-24, before any book was near its verdict, to remove ambiguity
 - **BTC:** from the `btc_open_usd` of the book's first day to the `btc_close_usd` of the day of judgement, both in `sim_equity_daily`.
 - **Halves:** trades ordered by `closed_at`, then `id`; the first `floor(N / 2)` are the first half.
 - **Against `random_15m`:** its trades with both `opened_at` and `closed_at` between the later start of the two books and the moment of judgement, against the judged book's trades in the same window.
-- **Open trades of `maxprofit_weekly` and `trend_daily`** (added on 2026-12-25 Bangladesh time, before the first trade of the former and before any countable trade of the latter had closed): at the moment of judgement every open trade counts as sold then, at the last closed 1-minute price on Binance less the book's slippage and fee. It enters the average, the t-statistic and the second half like a closed trade. It does not count towards the 40 trades. Reason: these books keep their winners and sell their losers, so closed trades alone would look worse than the book is. The bar of 2.89 did not change. A profit that rests on a few trades is less certain, and the t-statistic is meant to say so.
+- **Open trades of `maxprofit_weekly`, `trend_daily` and `swing_4h`** (added on 2026-12-25 Bangladesh time, before the first trade of the former and before any countable trade of the latter had closed): at the moment of judgement every open trade counts as sold then, at the last closed 1-minute price on Binance less the book's slippage and fee. It enters the average, the t-statistic and the second half like a closed trade. It does not count towards the 40 trades. Reason: these books keep their winners and sell their losers, so closed trades alone would look worse than the book is. The bar of 2.89 did not change. A profit that rests on a few trades is less certain, and the t-statistic is meant to say so.
 - **t-statistic:** ordinary one-sample: the mean of `net_pnl_pct` over closed trades, divided by its sample standard deviation over the square root of N.
 
 ## Pass: all that apply must hold
 
-1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.89 (raised from 2.73 on 2026-12-24 and 2026-12-25 for the ninth to thirteenth book, before any verdict; 5% split over thirteen books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
+1. The mean net PnL % per closed trade is above zero with a one-sided t-statistic of at least 2.91 (raised from 2.73 on 2026-12-24 and 2026-12-25 for the ninth to fourteenth book, before any verdict; 5% split over fourteen books, using the stricter two-sided value; it was lower while there were fewer books, and the stricter bar applies to all).
 2. Total return beats BTC over the same dates (`btc_open_usd` and `btc_close_usd` in `sim_equity_daily`).
 3. Mean net PnL % is positive in both the first and the second half of the trades.
 4. Maximum drawdown stays below 25%.
 5. For `binance_momentum_15m` and `pullback_15m`: the mean net PnL % per trade is above that of `random_15m` over the same dates. Added on 2026-12-23, before any trade of these books had closed.
 6. For `nojump_15m`, `costsfirst_15m`, `takeprofit_15m` and `widestop_15m`: the mean net PnL % per trade is above that of both `random_15m` and `binance_momentum_15m`, measured the same way.
 
-Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With thirteen attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
+Anything else is a fail. Trades opened close together move together, also across books, so the t-statistic flatters the result. With fourteen attempts, the best one will look good by luck alone, so only the bar above counts, not the ranking. A pass justifies a longer paper test, not real money.
 
 ## Context
 

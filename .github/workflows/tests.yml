@@ -86,6 +86,8 @@ jobs:
             -f supabase/migrations/021_database_size.sql \
             -f supabase/migrations/022_hold_btc.sql \
             -f supabase/migrations/022_hold_btc.sql \
+            -f supabase/migrations/023_swing_book.sql \
+            -f supabase/migrations/023_swing_book.sql \
             -f tests/sql/dashboard_test.sql \
             -f tests/sql/news_test.sql \
             -f tests/sql/prune_whales_setup.sql \
