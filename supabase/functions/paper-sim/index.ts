@@ -12,6 +12,7 @@ import {
 } from "./binance.ts";
 import { SupabaseDb } from "./db.ts";
 import { runBaseWhaleCopy, runBnbWhaleCopy, runEthWhaleCopy, runSolanaWhaleCopy } from "./dex.ts";
+import { runHold } from "./hold.ts";
 import { errorText } from "./http.ts";
 import { runMaxProfit } from "./rotation.ts";
 
@@ -26,6 +27,7 @@ const STRATEGIES: Record<string, (db: SupabaseDb) => Promise<string>> = {
   takeprofit_15m: runTakeProfit,
   widestop_15m: runWideStop,
   maxprofit_weekly: runMaxProfit,
+  hold_btc: runHold,
   solana_whale_copy: runSolanaWhaleCopy,
   bnb_whale_copy: runBnbWhaleCopy,
   base_whale_copy: runBaseWhaleCopy,

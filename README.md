@@ -4,7 +4,7 @@ Paper trading only: no real orders, no wallets, no exchange keys, no futures. It
 
 ## Strategies
 
-Fourteen separate $500 books, so each result can be read on its own. Each puts at most 15% of equity into a trade (`maxprofit_weekly`: 25%) and holds at most 4 trades.
+Fifteen separate $500 books, so each result can be read on its own. Each puts at most 15% of equity into a trade (`maxprofit_weekly`: 25%, `hold_btc`: all of it) and holds at most 4 trades.
 
 **Breakouts** (`binance.ts`, lists in `universe.ts`). Buys volume-backed breakouts on closed 15m candles. Exits on an upward-only ATR trailing stop or after 36h. Costs: live spread and `0.10%` fee, plus slippage.
 
@@ -21,6 +21,8 @@ Fourteen separate $500 books, so each result can be read on its own. Each puts a
 **Daily trend** (`binance.ts`): `trend_daily` looks once a day, just after 00:00 UTC, for a daily close above the highest price of the 20 days before it. It trails three daily ATRs behind (8% to 25%) and may hold for 60 days. Once the price has risen by as much as the trail, the stop moves up to 0.1% above the price that covers all costs (`lockCosts`).
 
 **Max profit** (`rotation.ts`): `maxprofit_weekly` splits the whole account over the 4 of the 40 coins that rose most in 30 days, and rechecks them every Monday (UTC). It only holds coins while BTC's last daily close is above its 50-day average, and has no stop (stored as a stop at zero).
+
+**Buy and hold** (`hold.ts`): `hold_btc` buys BTC with the whole account in its first run and never sells. It has no stop. A run without a BTC price fails and changes nothing.
 
 **Control group** (`binance.ts`): `random_15m` buys the same 40 coins by lottery, about as often as the breakout rule fires, with the breakout book's costs and exits. It is a yardstick, not a strategy.
 
@@ -72,13 +74,13 @@ CI also type-checks the function with Deno and runs `tests/sql/atomic_cycles_tes
 
 ## Operations
 
-Live: migrations 001 to 004 and 006 to 021 (005 was withdrawn), and the bot function from commit `05c0736` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 021 again is harmless, but do not rerun 004 to 020 after it, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
+Live: migrations 001 to 004 and 006 to 022 (005 was withdrawn), and the bot function from commit `05c0736` (the Binance books are unchanged since `f561bfe`). 004 onwards were run as plain SQL, so they are missing from Supabase's migration list; running 021 and 022 again is harmless, but do not rerun 004 to 020 after them, because they would restore older functions. All three functions are deployed with JWT verification off (see `supabase/config.toml`).
 
 The schedule (the old `paper-sim-every-3m` job is gone):
 
 ```sql
 select cron.schedule('paper-sim-binance', '*/3 * * * *', $$select private.trigger_paper_sim_edge(array['binance_momentum_15m', 'nojump_15m', 'costsfirst_15m', 'takeprofit_15m', 'widestop_15m', 'bstocks_momentum_15m', 'pullback_15m'])$$);
-select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m', 'maxprofit_weekly'])$$);
+select cron.schedule('paper-sim-binance-2', '1-59/3 * * * *', $$select private.trigger_paper_sim_edge(array['trend_daily', 'random_15m', 'maxprofit_weekly', 'hold_btc'])$$);
 select cron.schedule('paper-sim-solana', '1-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['solana_whale_copy'])$$);
 select cron.schedule('paper-sim-bnb', '4-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['bnb_whale_copy'])$$);
 select cron.schedule('paper-sim-base', '7-59/12 * * * *', $$select private.trigger_paper_sim_edge(array['base_whale_copy'])$$);
@@ -94,7 +96,7 @@ The whale jobs only collect data now. Their minutes matter: a chain looks at new
 select cron.schedule('paper-sim-start-epoch', '* * * * *', 'select private.sim_start_ready_books(''<time the bot went live>'', ''<time the whale books last changed>'')');
 ```
 
-**No result is deleted.** The free plan allows 500 MB and then turns read-only, which stops the bot. On 2026-12-24 the database held 24 MB; fourteen books add about 1.7 MB a day to `sim_runs` (600 MB a year), and the whale tables a few MB a day. The dashboard shows the size and warns from 400 MB. Then follow `supabase/maintenance/prune_whales.sql`, which applies the rule in `PREREGISTRATION.md` and is never scheduled.
+**No result is deleted.** The free plan allows 500 MB and then turns read-only, which stops the bot. On 2026-12-24 the database held 24 MB; the books add about 1.7 MB a day to `sim_runs` (600 MB a year), and the whale tables a few MB a day. The dashboard shows the size and warns from 400 MB. Then follow `supabase/maintenance/prune_whales.sql`, which applies the rule in `PREREGISTRATION.md` and is never scheduled.
 
 **Health check:**
 

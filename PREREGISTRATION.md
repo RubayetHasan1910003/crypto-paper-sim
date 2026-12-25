@@ -20,6 +20,7 @@ Does any of these books make money after costs, and more than simply holding BTC
 | `takeprofit_15m` (added on 2026-12-24, before its first run) | the same 40 coins | buys, costs and trail of `binance_momentum_15m`, plus a profit target: everything is sold once the price is 1.5 times the trail % above the entry |
 | `widestop_15m` (added on 2026-12-25, before its first run) | the same 40 coins | buys, costs and 36h limit of `binance_momentum_15m`, with the trail % doubled (3.6% to 12%) |
 | `maxprofit_weekly` (added on 2026-12-25, before its first run) | the same 40 coins | while BTC's last daily close is above its 50-day average: the 4 coins that rose most over the last 30 closed days, a quarter of the account each, rechecked in the first run after Monday 00:00 UTC. Otherwise all cash. No stop |
+| `hold_btc` (added on 2026-12-25, before its first run) | BTC only | buys once with the whole account and never sells. A yardstick like `random_15m`, never judged itself |
 | `solana_whale_copy`, `bnb_whale_copy`, `base_whale_copy`, `eth_whale_copy` | top trending DEX pools of that chain | whale copy, identical except for costs, and a scam check on the last three. All check open trades every 3 minutes and take turns looking for new ones, 12 minutes apart (since they stopped buying and hold nothing, they only run on their turn) |
 
 Spot only. No futures and no leverage.
@@ -42,6 +43,8 @@ Spot only. No futures and no leverage.
 
 - **Added on 2026-12-25 (Bangladesh time, still 24 December in UTC): `widestop_15m`.** The idea came from the first day: 11 of 12 coins sold by the breakout book stood higher hours later, in a market that rose about 6%. That is one rising day and proves nothing. Doubling is a round guess that was not replayed. The loss per losing trade should be about twice as large. Frozen at commit `05c0736`. No trial phase.
 - **Added on 2026-12-25 (Bangladesh time, still 24 December in UTC): `maxprofit_weekly`.** The user wants one book that aims for the highest profit and accepts the risk: it can use the whole account and has no stop. The 50 days, 30 days and 4 coins are round guesses that were not replayed. Known before the start: BTC is about 19% below its 50-day average, so the book begins in cash and may stay there for weeks. The filter was not changed because of that. Details: coins that did not rise are not bought; a coin still among the 4 is kept without resizing; a coin it does not hold is skipped if its spread is above 25 bps; it also ranks whenever it holds nothing and the filter allows buying; if any price history fails to load, the check waits for the next run. Time in cash counts as time. Frozen at commit `05c0736`. No trial phase.
+
+- **Added on 2026-12-25: `hold_btc`.** After two days no book had beaten holding BTC, so the user wants holding as a book of its own. That was a rising market and proves nothing: this book earns exactly what BTC does, up or down, less one purchase. It makes no choices that could be right or wrong, so it gets no verdict and the bar of 2.89 does not change. The other books are still compared with BTC over their own dates, not with this book, because it started later.
 
 ## How the numbers are measured
 

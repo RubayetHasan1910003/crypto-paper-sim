@@ -128,6 +128,7 @@ a{color:var(--binance)}
       <dt>Binance, take profit</dt><dd>Buys the same way as Binance coins, but sells everything at a fixed profit target: 1.5 times as far above the buy price as the stop starts below it. It wins sooner and gives up the rest of a big rise.</dd>
       <dt>Binance, wide stop</dt><dd>Buys the same way as Binance coins, but its stop is twice as far away. It survives small dips that would have sold the others, and loses about twice as much when a coin really falls.</dd>
       <dt>Max profit</dt><dd>Puts the whole $500 into the four coins that rose most over the last 30 days, and checks that list every Monday. It only does so while Bitcoin is above its 50-day average. Below that it sells everything and waits in cash, which can last for weeks. There is no stop, so it can fall far.</dd>
+      <dt>Buy and hold BTC</dt><dd>Bought Bitcoin once with the whole $500 and never sells. It rises and falls with Bitcoin and has no stop. It started later than the other books, so compare it with them only from its own start.</dd>
       <dt>Random picks (control)</dt><dd>Buys by lottery and sells by the same rules as the breakout strategy. It is not meant to earn money: a strategy that cannot beat it is not choosing any better than luck.</dd>
       <dt>Daily trend</dt><dd>Buys when a day closes above the highest price of the last 20 days and holds for days or weeks. Its stop is far away, but once the price has risen as far as that distance, the stop moves up to where the sale covers all costs.</dd>
       <dt>Whale</dt><dd>A wallet that trades large amounts. The whale copy strategies follow them.</dd>
@@ -154,6 +155,7 @@ const NAMES = {
   costsfirst_15m: ["Binance, costs first", "--binance", "dots"],
   takeprofit_15m: ["Binance, take profit", "--binance", "dashdot"],
   widestop_15m: ["Binance, wide stop", "--binance", "long"], maxprofit_weekly: ["Max profit", "--trend", true],
+  hold_btc: ["Buy and hold BTC", "--btc", true],
   random_15m: ["Random picks (control)", "--random", true], btc: ["Holding BTC", "--btc"],
 };
 // Per blockchain: name, DexScreener network, wallet explorer.
@@ -242,7 +244,7 @@ function renderPhase() {
   if (!on.length) return box.replaceChildren(el("h2", { textContent: "Trial phase" }), el("p", { className: "sub", textContent: waiting }));
   box.replaceChildren(el("h2", { textContent: "Progress towards a verdict" }),
     el("p", { className: "sub", textContent: "Until both goals are met, good or bad results can easily be luck." }),
-    ...on.flatMap((x) => [meter(`${NAMES[x.key][0]}: finished trades`, x.wins + x.losses, goals(x.key)[0]), meter(`${NAMES[x.key][0]}: days`, (Date.now() - Date.parse(x.started_at)) / 864e5, goals(x.key)[1])]),
+    ...on.filter((x) => x.key !== "hold_btc").flatMap((x) => [meter(`${NAMES[x.key][0]}: finished trades`, x.wins + x.losses, goals(x.key)[0]), meter(`${NAMES[x.key][0]}: days`, (Date.now() - Date.parse(x.started_at)) / 864e5, goals(x.key)[1])]),
     ...(trial.length ? [el("p", { className: "sub", textContent: `Still in the trial phase: ${names}.` })] : []),
     el("p", { className: "sub", textContent: "Stopped early because of losses: the four whale copy strategies. They buy nothing new, sell what they still hold and keep recording whales." }));
 }
@@ -484,7 +486,7 @@ const moved = (m, a, b) => {
   if (own == null) return "no price";
   return el("span", {}, el("span", { className: tone(own), textContent: pct(own) }), ...(btcMove == null || m.symbol === "BTC" ? [] : [el("span", { className: "sub", textContent: ` ${pct(btcMove)}` })]));
 };
-const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["trend", "Daily trend"], ["nojump", "No jumps"], ["costsfirst", "Costs first"], ["takeprofit", "Take profit"], ["widestop", "Wide stop"], ["maxprofit", "Max profit"], ["random", "Random"], ["stocks", "Stocks"], ...ON_CHAIN];
+const STRATS = [["all", "All"], ["binance", "Binance"], ["pullback", "Pullback"], ["trend", "Daily trend"], ["nojump", "No jumps"], ["costsfirst", "Costs first"], ["takeprofit", "Take profit"], ["widestop", "Wide stop"], ["maxprofit", "Max profit"], ["hold", "Hold BTC"], ["random", "Random"], ["stocks", "Stocks"], ...ON_CHAIN];
 
 // Column: [heading, render, sort key or null, class]
 const VIEWS = {
